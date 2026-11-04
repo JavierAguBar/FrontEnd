@@ -23,6 +23,8 @@ export const fetchPreferences = () => apiGet('/preferencias')
 
 /** Guarda unidades y notificaciones en el perfil del usuario. */
 export async function savePreferences({ units, notificaciones }) {
+  // `units` y `notificaciones` vienen de controles modificables; el servidor
+  // valida y persiste las preferencias admitidas para la cuenta autenticada.
   const body = Object.fromEntries(
     Object.entries(PREFERENCE_KEYS).map(([quantity, key]) => [key, toStored(quantity, units[quantity])]),
   )

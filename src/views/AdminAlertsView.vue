@@ -5,6 +5,8 @@ import {
   clearResolved, enableDesktopNotifications, markAllRead, markRead, monitorState, saveSettings, unreadCount,
 } from '@/services/monitoring'
 
+// El filtro y los umbrales son editables en la vista; applySettings comprueba
+// enteros y orden de umbrales antes de guardarlos.
 const filter = ref('active')
 const warnMinutes = ref(monitorState.settings.warnMinutes)
 const criticalMinutes = ref(monitorState.settings.criticalMinutes)

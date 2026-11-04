@@ -1,7 +1,11 @@
 // La URL puede definirse en el build de Vite o por configuración global antes
 // de cargar la aplicación; el valor por defecto es para desarrollo local.
 const configuredBase = import.meta.env.VITE_API_BASE_URL || window.APP_CONFIG?.apiBase
+// Dirección suministrada por configuración del despliegue; no debe contener
+// secretos y las rutas de API deben validar toda entrada recibida del cliente.
 const API_BASE = (configuredBase || 'http://localhost:5000/api').replace(/\/+$/, '')
+const API_REQUEST_TIMEOUT_MS = 15_000
+const API_RETRY_DELAY_MS = 2_000
 
 export class ApiError extends Error {
   /** Error HTTP que conserva el estado y el cuerpo recibido del backend. */
@@ -23,12 +27,16 @@ const TOKEN_KEY = 'auth.accessToken'
 
 /** Cabecera Authorization con el token de la sesión, si existe. */
 function authHeaders() {
+  // El token del almacenamiento del navegador puede ser alterado; el backend
+  // debe verificar firma, vencimiento y permisos en cada solicitud protegida.
   const token = localStorage.getItem(TOKEN_KEY)
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 /** Envía un cuerpo JSON por POST sin notificar el estado de conexión del encabezado. */
 export async function apiPost(path, body) {
+  // `body` puede contener valores de formularios; nunca se confía en la
+  // validación del cliente como sustituto de la validación del endpoint.
   const endpoint = path.startsWith('/') ? path : `/${path}`
   const response = await fetch(`${API_BASE}${endpoint}`, {
     method: 'POST',
@@ -49,10 +57,13 @@ export async function apiPost(path, body) {
 }
 
 /** Ejecuta una petición GET y mantiene el error HTTP accesible al consumidor. */
-export async function apiGet(path, { signal } = {}) {
+export async function apiGet(path, { signal, retries = 1 } = {}) {
   const endpoint = path.startsWith('/') ? path : `/${path}`
   try {
-    const response = await fetch(`${API_BASE}${endpoint}`, { signal, headers: authHeaders() })
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      signal: signal || AbortSignal.timeout(API_REQUEST_TIMEOUT_MS),
+      headers: authHeaders(),
+    })
     // Una respuesta HTTP inferior a 500 indica que respondió la API; esto no
     // equivale a comprobar directamente la disponibilidad de MongoDB.
     notifyConnection(response.status < 500)
@@ -72,7 +83,19 @@ export async function apiGet(path, { signal } = {}) {
     notifyConnection(true)
     return data
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status >= 500) notifyConnection(false)
+    if (error.name === 'TimeoutError') {
+      notifyConnection(false)
+      throw new ApiError(`La API no respondió en ${API_REQUEST_TIMEOUT_MS / 1000} segundos.`)
+    }
+    if (!(error instanceof ApiError) || error.status >= 500) {
+      notifyConnection(false)
+      // Reintenta una vez tras un breve retraso: la conexión puede haberse
+      // cerrado por inactividad y el backend ya la restableció.
+      if (retries > 0) {
+        await new Promise(resolve => setTimeout(resolve, API_RETRY_DELAY_MS))
+        return apiGet(path, { signal, retries: retries - 1 })
+      }
+    }
     throw error
   }
 }
@@ -84,6 +107,8 @@ export function getStations(options) {
 
 /** Centraliza columnas y filtro de estaciones para las búsquedas por fecha. */
 function buildRangeParameters({ startDate, endDate, stationIds = [] }) {
+  // Estos argumentos proceden del estado de las vistas y pueden modificarse
+  // en el navegador; son parámetros de petición, no una política de acceso.
   const parameters = new URLSearchParams({
     columnas: 'date,id_station,viento,temperatura,humedad,presion,lluvia,sistema',
   })
@@ -96,6 +121,8 @@ function buildRangeParameters({ startDate, endDate, stationIds = [] }) {
  * Los códigos numéricos corresponden al catálogo de parámetros del equipo.
  */
 function normalizeReading(reading) {
+  // Los valores del servidor se convierten al modelo de la vista, no se asumen
+  // confiables ni se usan para autorizar acciones en el cliente.
   const dateValue = reading.date?.$date ?? reading.date
   const date = dateValue?.$numberLong
     ? new Date(Number(dateValue.$numberLong))
@@ -135,20 +162,39 @@ function normalizeReading(reading) {
   }
 }
 
-/** Usa la ruta de día para una fecha única y la de rango para varios días. */
+/** Consulta un solo día; un día sin lecturas no descarta el resto del periodo. */
+async function getReadingsForDay(day, stationIds, options) {
+  const { parameters } = buildRangeParameters({ stationIds })
+  parameters.set('day', day)
+  try {
+    return await apiGet(`/estaciones/busqueda?${parameters}`, options)
+  } catch (error) {
+    if (error.status === 404) return []
+    throw error
+  }
+}
+
+/**
+ * Consulta las lecturas día por día, como hace la vista de gráficas: la ruta
+ * de rango concentra varios días en una sola respuesta de decenas de MB que
+ * tarda demasiado, mientras la ruta de día responde en fracciones de segundo.
+ */
 export async function getReadingsRange({ startDate, endDate, stationIds = [] }, options) {
   if (!startDate || !endDate) throw new Error('Debes indicar las fechas inicial y final.')
   if (startDate > endDate) throw new Error('La fecha inicial no puede ser posterior a la fecha final.')
 
-  const { parameters } = buildRangeParameters({ startDate, endDate, stationIds })
-  const singleDay = startDate === endDate
-  parameters.set(singleDay ? 'day' : 'fechaInicio', startDate)
-  if (singleDay) {
-    const query = await apiGet(`/estaciones/busqueda?${parameters}`, options)
-    return query.map(normalizeReading).filter(reading => Number.isFinite(reading.date.getTime()))
+  const days = []
+  for (const day = new Date(`${startDate}T00:00:00Z`); day.toISOString().slice(0, 10) <= endDate; day.setUTCDate(day.getUTCDate() + 1)) {
+    days.push(day.toISOString().slice(0, 10))
   }
 
-  parameters.set('fechaFin', endDate)
-  const query = await apiGet(`/estaciones/rango?${parameters}`, options)
-  return query.map(normalizeReading).filter(reading => Number.isFinite(reading.date.getTime()))
+  const CONCURRENCY = 2
+  const readings = []
+  for (let index = 0; index < days.length; index += CONCURRENCY) {
+    const batch = await Promise.all(
+      days.slice(index, index + CONCURRENCY).map(day => getReadingsForDay(day, stationIds, options)),
+    )
+    readings.push(...batch.flat())
+  }
+  return readings.map(normalizeReading).filter(reading => Number.isFinite(reading.date.getTime()))
 }

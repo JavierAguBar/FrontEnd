@@ -13,6 +13,8 @@ const SENSORS = [
   { key: 'baromrelin', label: 'Presión' },
 ]
 
+// SETTINGS_KEY y ALERTS_KEY guardan preferencias editables por el propietario
+// del navegador; no se usan como fuente de autorización ni como datos del servidor.
 function load(key, fallback) {
   try {
     return { ...fallback, ...JSON.parse(localStorage.getItem(key)) }

@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { getStations } from '@/services/api'
 
 const stations = ref([])
+// Filtros editables en la interfaz; solo afectan el filtrado local del inventario.
 const searchTerm = ref('')
 const selectedCity = ref('')
 const loading = ref(true)

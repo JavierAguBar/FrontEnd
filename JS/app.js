@@ -21,6 +21,8 @@ function formatNumber(value, decimals = 4) {
   return Number.isFinite(number) ? number.toFixed(decimals) : '—';
 }
 
+// Estado de filtros y paginación manipulable desde los controles de esta vista
+// heredada; el backend debe validar los parámetros aunque el cliente los limite.
 let resultsPage = 1;
 let resultsView = 'wind';
 let resultsDisplayMode = 'hierarchy';

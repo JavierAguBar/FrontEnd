@@ -53,6 +53,8 @@ function loadSaved() {
   }
 }
 
+// La selección se puede editar desde Preferencias o DevTools; solo se aceptan
+// claves que existan en el catálogo QUANTITIES.
 const saved = loadSaved()
 export const selectedUnits = reactive(Object.fromEntries(
   Object.entries(QUANTITIES).map(([key, quantity]) => [

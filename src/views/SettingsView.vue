@@ -6,6 +6,8 @@ import { QUANTITIES, selectedUnits } from '@/services/units'
 import { fetchPreferences, savePreferences } from '@/services/preferences'
 import { session } from '@/services/auth'
 
+// Valores que el usuario puede cambiar en los formularios; el servidor debe
+// autorizar roles y validar preferencias, motivos y contraseñas al recibirlos.
 const units = reactive({ ...selectedUnits })
 const notificaciones = ref(true)
 const prefsMessage = reactive({ text: '', error: false })
@@ -21,6 +23,8 @@ const lastRequest = ref(null)
 const roleMessage = reactive({ text: '', error: false })
 const sendingRole = ref(false)
 
+// Los campos de contraseña permanecen en memoria del componente y se limpian
+// después del cambio; no se deben persistir en almacenamiento local.
 const passwords = reactive({ actual: '', nueva: '', repetir: '' })
 const passwordMessage = reactive({ text: '', error: false })
 const savingPassword = ref(false)

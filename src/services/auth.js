@@ -30,6 +30,8 @@ function readSession() {
   return payload
 }
 
+// Correo, nombre y token local son editables desde el navegador; el token solo
+// orienta la interfaz y la autorización real corresponde al backend.
 const state = reactive({ session: readSession(), email: localStorage.getItem(EMAIL_KEY) || '', username: localStorage.getItem(USERNAME_KEY) || '', dialogMode: null })
 
 export const isLoggedIn = computed(() => Boolean(state.session))

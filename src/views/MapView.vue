@@ -1,16 +1,49 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { getStations } from '@/services/api'
+import { getReadingsRange, getStations } from '@/services/api'
 import { loadExternalScript } from '@/utils/externalScript'
 
 const route = useRoute()
 const mapElement = ref(null)
 const stations = ref([])
+const temperatureByStation = ref(new Map())
+const averageTemperatureByStation = ref(new Map())
+const windByStation = ref(new Map())
+const temperatureRange = ref({ minimum: null, maximum: null })
+const windRange = ref({ minimum: 0, maximum: 10 })
+const dailyReadingCount = ref(0)
 const loading = ref(true)
+const readingsLoading = ref(true)
 const mapError = ref('')
+const readingsError = ref('')
+// Selecciones hechas en el panel: una sola capa meteorológica y un mapa base.
+const activeWeatherLayer = ref('temperature')
+const activeBaseMap = ref('osm')
 let leafletMap = null
+let temperatureFieldLayer = null
+let windHeatLayer = null
+let baseLayers = {}
 const markers = new Map()
+const TARGET_CITY = 'chetumal'
+const MAX_WIND_SPEED = 10
+const TEMPERATURE_RASTER_SIZE = 256
+const TEMPERATURE_GRADIENT = [
+  { value: 0, color: [41, 16, 74] },
+  { value: 0.125, color: [29, 61, 143] },
+  { value: 0.25, color: [40, 104, 196] },
+  { value: 0.375, color: [66, 183, 232] },
+  { value: 0.5, color: [131, 213, 194] },
+  { value: 0.625, color: [127, 196, 90] },
+  { value: 0.75, color: [232, 230, 74] },
+  { value: 0.875, color: [247, 165, 56] },
+  { value: 1, color: [163, 19, 53] },
+]
+const readingsDate = new Date().toISOString().slice(0, 10)
+
+function isChetumalStation(station) {
+  return typeof station.city === 'string' && station.city.trim().toLocaleLowerCase('es-MX') === TARGET_CITY
+}
 
 /** Centra el mapa y abre el popup del marcador correspondiente. */
 function selectStation(station) {
@@ -21,16 +54,66 @@ function selectStation(station) {
   marker.openPopup()
 }
 
-/** Inicializa Leaflet, pinta marcadores y ajusta la vista a sus coordenadas. */
+function temperatureFor(stationId) {
+  return temperatureByStation.value.get(Number(stationId))
+}
+
+function averageTemperatureFor(stationId) {
+  return averageTemperatureByStation.value.get(Number(stationId))
+}
+
+function windFor(stationId) {
+  return windByStation.value.get(Number(stationId))
+}
+
+function formatTemperature(stationId) {
+  const temperature = temperatureFor(stationId)?.tempf
+  return Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : 'Sin lectura'
+}
+
+function formatWindSpeed(stationId) {
+  const speed = windFor(stationId)?.windspeedmph
+  return Number.isFinite(speed) ? `${speed.toFixed(1)} m/s` : 'Sin lectura'
+}
+
+function stationPopup(station, position) {
+  const popup = document.createElement('div')
+  const name = document.createElement('strong')
+  name.textContent = station.nombre || `Estación ${station.id_station}`
+  const city = document.createElement('div')
+  city.textContent = station.city || 'Sin ciudad'
+  const temperature = document.createElement('div')
+  temperature.textContent = `Temperatura: ${formatTemperature(station.id_station)}`
+  const wind = document.createElement('div')
+  wind.textContent = `Viento: ${formatWindSpeed(station.id_station)}`
+  const date = document.createElement('small')
+  const reading = temperatureFor(station.id_station) || windFor(station.id_station)
+  date.textContent = reading
+    ? reading.date.toLocaleString('es-MX')
+    : `${position[0].toFixed(4)}°, ${position[1].toFixed(4)}°`
+  popup.append(name, city, temperature, wind, date)
+  return popup
+}
+
+/** Inicializa Leaflet y limita la vista a la cobertura de las estaciones de Chetumal. */
 function createMap() {
   const leaflet = window.L
   if (!leaflet || !mapElement.value) throw new Error('No se pudo inicializar el mapa.')
 
-  leafletMap = leaflet.map(mapElement.value).setView([18.53, -88.29], 12)
-  leaflet.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  leafletMap = leaflet.map(mapElement.value, { preferCanvas: true }).setView([18.53, -88.29], 12)
+  const openStreetMap = leaflet.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; OpenStreetMap contributors',
+    className: 'map-base-monochrome',
     maxZoom: 18,
   }).addTo(leafletMap)
+  const cartoVoyager = leaflet.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    className: 'map-base-monochrome',
+    subdomains: 'abcd',
+    maxZoom: 20,
+  })
+  baseLayers = { osm: openStreetMap, voyager: cartoVoyager }
+  leaflet.control.scale({ imperial: false }).addTo(leafletMap)
 
   const bounds = []
   for (const station of stations.value) {
@@ -44,19 +127,264 @@ function createMap() {
       fillColor: '#d9ed72',
       fillOpacity: 0.95,
     }).addTo(leafletMap)
-    const popup = document.createElement('div')
-    const name = document.createElement('strong')
-    name.textContent = station.nombre || `Estación ${station.id_station}`
-    const city = document.createElement('div')
-    city.textContent = station.city || 'Sin ciudad'
-    const coordinates = document.createElement('small')
-    coordinates.textContent = `${position[0].toFixed(4)}°, ${position[1].toFixed(4)}°`
-    popup.append(name, city, coordinates)
-    marker.bindPopup(popup)
     markers.set(Number(station.id_station), marker)
+    marker.bindPopup(stationPopup(station, position))
   }
 
-  if (bounds.length) leafletMap.fitBounds(bounds, { padding: [30, 30] })
+  if (bounds.length) {
+    const stationBounds = leaflet.latLngBounds(bounds)
+    leafletMap.fitBounds(stationBounds, { padding: [30, 30] })
+    leafletMap.setMaxBounds(stationBounds)
+    leafletMap.setMinZoom(leafletMap.getZoom())
+  }
+  leafletMap.on('moveend', renderWeatherLayers)
+}
+
+function changeBaseMap(layer) {
+  const nextLayer = baseLayers[layer]
+  if (!leafletMap || !nextLayer) return
+  for (const baseLayer of Object.values(baseLayers)) {
+    if (leafletMap.hasLayer(baseLayer)) leafletMap.removeLayer(baseLayer)
+  }
+  nextLayer.addTo(leafletMap)
+  activeBaseMap.value = layer
+}
+
+function temperatureColor(value) {
+  const upperIndex = TEMPERATURE_GRADIENT.findIndex(stop => stop.value >= value)
+  const upper = TEMPERATURE_GRADIENT[upperIndex === -1 ? TEMPERATURE_GRADIENT.length - 1 : upperIndex]
+  const lower = TEMPERATURE_GRADIENT[Math.max(upperIndex - 1, 0)]
+  const ratio = upper.value === lower.value ? 0 : (value - lower.value) / (upper.value - lower.value)
+  return lower.color.map((channel, index) =>
+    Math.round(channel + (upper.color[index] - channel) * ratio),
+  )
+}
+
+function renderTemperatureField() {
+  const { minimum, maximum } = temperatureRange.value
+  if (!leafletMap || minimum == null || maximum == null) return
+
+  const bounds = leafletMap.getBounds()
+  const north = bounds.getNorth()
+  const south = bounds.getSouth()
+  const west = bounds.getWest()
+  const east = bounds.getEast()
+  const canvas = document.createElement('canvas')
+  canvas.width = TEMPERATURE_RASTER_SIZE
+  canvas.height = TEMPERATURE_RASTER_SIZE
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('No se pudo crear la capa de temperatura.')
+
+  const image = context.createImageData(canvas.width, canvas.height)
+  const validStations = stations.value.flatMap(station => {
+    const value = averageTemperatureFor(station.id_station)
+    if (!Number.isFinite(value)) return []
+    return [{
+      latitude: Number(station.latitude),
+      longitude: Number(station.longitude),
+      value,
+    }]
+  })
+
+  for (let y = 0; y < canvas.height; y += 1) {
+    const latitude = north - (y / (canvas.height - 1)) * (north - south)
+    for (let x = 0; x < canvas.width; x += 1) {
+      const longitude = west + (x / (canvas.width - 1)) * (east - west)
+      let totalWeight = 0
+      let weightedTemperature = 0
+      let stationValue = null
+
+      for (const station of validStations) {
+        const latitudeDistanceKm = (station.latitude - latitude) * 111.32
+        const longitudeDistanceKm = (station.longitude - longitude) * 111.32 * Math.cos(latitude * Math.PI / 180)
+        const distanceSquared = latitudeDistanceKm ** 2 + longitudeDistanceKm ** 2
+        if (distanceSquared < 0.000001) {
+          stationValue = station.value
+          break
+        }
+
+        const weight = 1 / distanceSquared
+        totalWeight += weight
+        weightedTemperature += station.value * weight
+      }
+
+      const temperature = stationValue ?? (totalWeight ? weightedTemperature / totalWeight : null)
+      if (temperature == null) continue
+
+      const normalized = maximum === minimum ? 0.5 : (temperature - minimum) / (maximum - minimum)
+      const color = temperatureColor(Math.min(Math.max(normalized, 0), 1))
+      const pixelIndex = (y * canvas.width + x) * 4
+      image.data[pixelIndex] = color[0]
+      image.data[pixelIndex + 1] = color[1]
+      image.data[pixelIndex + 2] = color[2]
+      image.data[pixelIndex + 3] = 210
+    }
+  }
+
+  context.putImageData(image, 0, 0)
+  temperatureFieldLayer = window.L.imageOverlay(canvas.toDataURL(), bounds, {
+    opacity: 0.9,
+    interactive: false,
+  }).addTo(leafletMap)
+  for (const marker of markers.values()) marker.bringToFront()
+}
+
+function buildInterpolatedHeatPoints(valueAccessor, { valueMin, valueMax, clampMin, clampMax, normalizeValue, gridSize = 18 } = {}) {
+  if (!leafletMap || !stations.value.length) return []
+
+  const bounds = leafletMap.getBounds()
+  const north = bounds.getNorth()
+  const south = bounds.getSouth()
+  const west = bounds.getWest()
+  const east = bounds.getEast()
+  const latStep = (north - south) / gridSize
+  const lngStep = (east - west) / gridSize
+  const points = []
+
+  for (let lat = south; lat <= north; lat += latStep) {
+    for (let lng = west; lng <= east; lng += lngStep) {
+      let totalWeight = 0
+      let totalValue = 0
+
+      for (const station of stations.value) {
+        const value = valueAccessor(station)
+        if (!Number.isFinite(value)) continue
+
+        const latDiff = Number(station.latitude) - lat
+        const lngDiff = Number(station.longitude) - lng
+        const distance = Math.hypot(latDiff, lngDiff)
+        if (distance <= 0.00001) {
+          totalValue = value
+          totalWeight = 1
+          break
+        }
+
+        const weight = 1 / (distance * distance + 0.0001)
+        totalWeight += weight
+        totalValue += value * weight
+      }
+
+      if (!totalWeight) continue
+
+      const interpolatedValue = totalValue / totalWeight
+      const normalized = normalizeValue
+        ? normalizeValue(interpolatedValue, { valueMin, valueMax, clampMin, clampMax })
+        : 0.15 + ((interpolatedValue - valueMin) / (valueMax - valueMin || 1)) * 0.85
+
+      points.push([lat, lng, Math.min(Math.max(normalized, 0), 1)])
+    }
+  }
+
+  return points
+}
+
+function renderWeatherLayers() {
+  if (!leafletMap) return
+  if (temperatureFieldLayer) leafletMap.removeLayer(temperatureFieldLayer)
+  if (windHeatLayer) leafletMap.removeLayer(windHeatLayer)
+  temperatureFieldLayer = null
+  windHeatLayer = null
+
+  if (activeWeatherLayer.value === 'temperature') {
+    renderTemperatureField()
+  }
+
+  if (activeWeatherLayer.value === 'wind' && window.L.heatLayer) {
+    const points = buildInterpolatedHeatPoints(
+      station => windFor(station.id_station)?.windspeedmph,
+      {
+        valueMin: 0,
+        valueMax: MAX_WIND_SPEED,
+        clampMin: 0,
+        clampMax: MAX_WIND_SPEED,
+        normalizeValue: (value, { valueMin, valueMax, clampMin, clampMax }) => {
+          const min = Number.isFinite(valueMin) ? valueMin : clampMin
+          const max = Number.isFinite(valueMax) ? valueMax : clampMax
+          const safeValue = Math.min(Math.max(value, min), max)
+          return 0.15 + (Math.min((safeValue - min) / (max - min || 1), 1) * 0.85)
+        },
+      },
+    )
+
+    if (points.length) {
+      windHeatLayer = window.L.heatLayer(points, {
+        radius: 52,
+        blur: 38,
+        maxZoom: 16,
+        max: 1,
+        minOpacity: 0.35,
+        gradient: { 0.15: '#75c9e8', 0.45: '#57a773', 0.75: '#f3c14e', 1: '#d04a35' },
+      }).addTo(leafletMap)
+    }
+  }
+}
+
+async function loadWeatherReadings() {
+  try {
+    const [, readings] = await Promise.all([
+      loadExternalScript('https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js', 'L.heatLayer'),
+      getReadingsRange({
+        startDate: readingsDate,
+        endDate: readingsDate,
+        stationIds: stations.value.map(station => Number(station.id_station)),
+      }),
+    ])
+
+    readings.sort((left, right) => right.date - left.date)
+    dailyReadingCount.value = readings.length
+    const chetumalStationIds = new Set(stations.value.map(station => Number(station.id_station)))
+    const latestTemperature = new Map()
+    const latestWind = new Map()
+    const temperatureTotals = new Map()
+    let minimumTemperature = Infinity
+    let maximumTemperature = -Infinity
+    for (const reading of readings) {
+      if (!chetumalStationIds.has(reading.id_station)) continue
+      if (!latestTemperature.has(reading.id_station) && Number.isFinite(reading.tempf)) {
+        latestTemperature.set(reading.id_station, reading)
+      }
+      if (Number.isFinite(reading.tempf)) {
+        minimumTemperature = Math.min(minimumTemperature, reading.tempf)
+        maximumTemperature = Math.max(maximumTemperature, reading.tempf)
+        const total = temperatureTotals.get(reading.id_station) || { sum: 0, count: 0 }
+        total.sum += reading.tempf
+        total.count += 1
+        temperatureTotals.set(reading.id_station, total)
+      }
+      if (!latestWind.has(reading.id_station) && Number.isFinite(reading.windspeedmph) && reading.windspeedmph >= 0) {
+        latestWind.set(reading.id_station, reading)
+      }
+    }
+    temperatureByStation.value = latestTemperature
+    averageTemperatureByStation.value = new Map(
+      [...temperatureTotals].map(([stationId, total]) => [stationId, total.sum / total.count]),
+    )
+    windByStation.value = latestWind
+    temperatureRange.value = Number.isFinite(minimumTemperature)
+      ? { minimum: minimumTemperature, maximum: maximumTemperature }
+      : { minimum: null, maximum: null }
+    const speeds = [...latestWind.values()].map(reading => reading.windspeedmph)
+    windRange.value = speeds.length
+      ? { minimum: Math.min(...speeds), maximum: Math.max(...speeds) }
+      : { minimum: 0, maximum: MAX_WIND_SPEED }
+    for (const [stationId, marker] of markers) {
+      const station = stations.value.find(item => Number(item.id_station) === stationId)
+      if (station) marker.setPopupContent(stationPopup(station, [Number(station.latitude), Number(station.longitude)]))
+    }
+    renderWeatherLayers()
+  } catch (error) {
+    readingsError.value = error.status === 404
+      ? 'No hay lecturas meteorológicas disponibles para hoy.'
+      : `No se pudieron cargar las lecturas meteorológicas: ${error.message}`
+    console.error('No se pudieron cargar las capas meteorológicas', error)
+  } finally {
+    readingsLoading.value = false
+  }
+}
+
+function setWeatherLayer(layer) {
+  activeWeatherLayer.value = layer
+  renderWeatherLayers()
 }
 
 onMounted(async () => {
@@ -68,15 +396,21 @@ onMounted(async () => {
     ])
     if (!Array.isArray(response)) throw new Error('La API devolvió un formato de estaciones inválido.')
     stations.value = response.filter(station =>
-      Number.isFinite(Number(station.latitude)) && Number.isFinite(Number(station.longitude)),
+      isChetumalStation(station)
+      && Number.isFinite(Number(station.latitude))
+      && Number.isFinite(Number(station.longitude))
+      && Math.abs(Number(station.latitude)) <= 90
+      && Math.abs(Number(station.longitude)) <= 180,
     )
     await nextTick()
     createMap()
+    await loadWeatherReadings()
   } catch (error) {
     mapError.value = `No se pudo cargar el mapa: ${error.message}`
     console.error('No se pudo inicializar el mapa', error)
   } finally {
     loading.value = false
+    readingsLoading.value = false
   }
 })
 
@@ -94,38 +428,90 @@ watch(
 onUnmounted(() => {
   leafletMap?.remove()
   leafletMap = null
+  baseLayers = {}
   markers.clear()
 })
 </script>
 
 <template>
-  <main class="page-shell">
-    <div class="page-heading">
-      <div><p class="section-kicker">00 / DISTRIBUCIÓN</p><h1>Mapa</h1></div>
-      <p>Ubicaciones registradas. Selecciona un punto para consultar sus coordenadas.</p>
-    </div>
-    <div class="map-layout">
-      <section class="map-panel"><div ref="mapElement" class="leaflet-map" aria-label="Mapa de estaciones"></div></section>
-      <aside class="map-sidebar">
-        <h2>Estaciones registradas</h2>
-        <div class="map-legend"><span class="legend-dot"></span><span>Ubicación registrada</span></div>
+  <main class="map-page">
+    <section class="map-panel map-panel-full">
+      <div ref="mapElement" class="leaflet-map leaflet-map-full" aria-label="Mapa de estaciones"></div>
+    </section>
+    <aside class="map-sidebar map-sidebar-panel">
+      <section class="map-control-section">
+        <h2>Mapa base</h2>
+        <div class="map-button-group" aria-label="Seleccionar mapa base">
+          <button type="button" :aria-pressed="activeBaseMap === 'osm'" @click="changeBaseMap('osm')">OpenStreetMap</button>
+          <button type="button" :aria-pressed="activeBaseMap === 'voyager'" @click="changeBaseMap('voyager')">Carto Voyager</button>
+        </div>
+      </section>
+
+      <section class="map-control-section">
+        <h2>Capa meteorológica</h2>
+        <div class="map-button-group" aria-label="Seleccionar capa meteorológica">
+          <button
+            type="button"
+            :aria-pressed="activeWeatherLayer === 'temperature'"
+            :disabled="readingsLoading || Boolean(readingsError)"
+            @click="setWeatherLayer('temperature')"
+          >Temperatura</button>
+          <button
+            type="button"
+            :aria-pressed="activeWeatherLayer === 'wind'"
+            :disabled="readingsLoading || Boolean(readingsError)"
+            @click="setWeatherLayer('wind')"
+          >Viento</button>
+        </div>
+      </section>
+
+      <section class="map-control-section">
+        <h2>Datos registrados</h2>
+        <p class="map-sidebar-note">
+          {{ readingsLoading ? 'Cargando lecturas...' : readingsError || `Datos de Resultados · ${readingsDate}` }}
+        </p>
+        <dl class="map-data-summary">
+          <div><dt>Estaciones</dt><dd>{{ stations.length }}</dd></div>
+          <div><dt>Con temperatura</dt><dd>{{ averageTemperatureByStation.size }}</dd></div>
+          <div><dt>Lecturas del día</dt><dd>{{ dailyReadingCount.toLocaleString('es-MX') }}</dd></div>
+        </dl>
+        <div v-if="activeWeatherLayer === 'temperature'" class="map-heat-legend">
+          <h3>Rango diario de temperatura (°C)</h3>
+          <div class="heat-gradient heat-gradient-temperature" aria-hidden="true"></div>
+          <div class="heat-legend-labels">
+            <span>{{ temperatureRange.minimum == null ? '—' : `${temperatureRange.minimum.toFixed(1)} °C` }}</span>
+            <span>{{ temperatureRange.maximum == null ? '—' : `${temperatureRange.maximum.toFixed(1)} °C` }}</span>
+          </div>
+        </div>
+        <div v-else class="map-heat-legend">
+          <h3>Viento (m/s)</h3>
+          <div class="heat-gradient heat-gradient-wind" aria-hidden="true"></div>
+          <div class="heat-legend-labels">
+            <span>{{ windRange.minimum.toFixed(1) }} m/s</span>
+            <span>{{ windRange.maximum.toFixed(1) }} m/s</span>
+          </div>
+        </div>
+        <div v-if="!readingsLoading && !readingsError" class="map-legend"><span class="legend-dot"></span><span>Estación meteorológica</span></div>
+      </section>
+
+      <section class="map-control-section map-stations-section">
+        <h2>Estaciones</h2>
         <ul class="map-list">
           <li v-if="loading">Cargando estaciones...</li>
           <li v-else-if="mapError" class="error" role="alert">{{ mapError }}</li>
           <li v-else-if="!stations.length" class="empty">No hay estaciones con coordenadas disponibles.</li>
           <li v-for="station in stations" v-else :key="station.id_station" class="map-station-item">
-            <button
-              class="map-station-button"
-              type="button"
-              @click="selectStation(station)"
-            >
-              <span>{{ station.nombre || `Estación ${station.id_station}` }}</span>
-              <small>{{ station.city || 'Sin ciudad' }}</small>
+            <button class="map-station-button" type="button" @click="selectStation(station)">
+              <span class="map-station-name">{{ station.nombre || `Estación ${station.id_station}` }}</span>
+              <span class="map-station-reading">
+                <small>{{ station.city || 'Sin ciudad' }}</small>
+                <strong>{{ readingsLoading ? '...' : `${formatTemperature(station.id_station)} · ${formatWindSpeed(station.id_station)}` }}</strong>
+              </span>
             </button>
           </li>
         </ul>
-      </aside>
-    </div>
+      </section>
+    </aside>
   </main>
   <footer class="site-footer"><span>Chetuweather / Mapa</span><span>GET /api/estaciones/estacion</span></footer>
 </template>

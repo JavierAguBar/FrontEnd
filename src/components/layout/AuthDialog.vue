@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { authDialogMode, closeAuthDialog, login, openAuthDialog, register } from '@/services/auth'
 
+// Entradas editables del formulario; la API debe validar credenciales y datos
+// aunque el navegador también aplique `required`, tipo de campo y longitud.
 const email = ref('')
 const password = ref('')
 const name = ref('')

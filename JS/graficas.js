@@ -15,6 +15,8 @@ const numberFormat = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 }
 const rangeStartInput = document.querySelector('#graph-start-date');
 const rangeEndInput = document.querySelector('#graph-end-date');
 const chartMessage = document.querySelector('#chart-message');
+// Periodo, fechas, métrica, estación y ciudades vienen de controles del usuario.
+// Se validan antes de consultar, pero no se deben tratar como confiables en API.
 let activePeriod = '24h';
 let graphChart = null;
 let stations = [];

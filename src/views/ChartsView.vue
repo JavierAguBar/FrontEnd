@@ -13,6 +13,8 @@ const oldestGuestDate = (() => {
   return date.toISOString().slice(0, 10)
 })()
 const minDate = computed(() => isLoggedIn.value ? undefined : oldestGuestDate)
+// Filtros de consulta editables; loadChartData limita fechas y duración antes
+// de llamar a la API, que sigue siendo responsable de validar la petición.
 const startDate = ref(today)
 const endDate = ref(today)
 const metric = ref('windspeedmph')
@@ -23,7 +25,9 @@ const loading = ref(false)
 const loaded = ref(false)
 const errorMessage = ref('')
 const chartCanvas = ref(null)
+// Tipo de gráfica y colores se modifican desde los controles de visualización.
 const chartType = ref('line')
+// Se actualiza con el selector de color; solo cambia el aspecto de la serie.
 const stationColors = reactive({})
 const chartStationIds = ref([])
 const chartTypes = {
@@ -316,5 +320,5 @@ onUnmounted(() => {
       </div>
     </section>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Gráficas</span><span>GET /api/estaciones/rango</span></footer>
+  <footer class="site-footer"><span>Viento Norte / Gráficas</span><span>GET /api/estaciones/busqueda</span></footer>
 </template>

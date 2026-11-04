@@ -14,6 +14,7 @@ function signOut() {
   if (name === 'stations' || meta.adminOnly || meta.authOnly) router.push('/')
 }
 
+// Estado visual que el usuario cambia al abrir o cerrar su menú de cuenta.
 const menuOpen = ref(false)
 const userMenu = ref(null)
 const closeMenuOutside = event => {

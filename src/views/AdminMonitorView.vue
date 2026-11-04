@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { formatMinutes, monitorState, refreshMonitoring, stationHealth, unreadCount } from '@/services/monitoring'
 
+// Selección local del usuario para filtrar las filas del panel.
 const statusFilter = ref('all')
 const statusLabels = { ok: 'En línea', delayed: 'Con retraso', silent: 'Sin datos', nodata: 'Sin lecturas' }
 

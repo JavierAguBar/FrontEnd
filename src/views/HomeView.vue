@@ -9,6 +9,7 @@ const humidityNote = ref('Comprobando lecturas')
 const windBars = ref(Array.from({ length: 8 }, () => ({ height: '4%', title: '' })))
 const temperatureBars = ref(Array.from({ length: 8 }, () => ({ height: '4%', title: '' })))
 const metrics = ['wind', 'temperature']
+// Se actualiza con los botones del resumen; los valores meteorológicos vienen de la API.
 const metricIndex = ref(0)
 const metric = computed(() => metrics[metricIndex.value])
 const isWind = computed(() => metric.value === 'wind')

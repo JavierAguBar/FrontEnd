@@ -6,6 +6,8 @@ import { QUANTITIES, convert, selectedUnits, unitDecimals, unitLabel } from '@/s
 
 const PAGE_SIZE = 50
 const today = new Date().toISOString().slice(0, 10)
+// Criterios modificables por el usuario; loadReadings comprueba fechas y rango
+// antes de consultar, pero la API debe validar también cada parámetro recibido.
 const startDate = ref(today)
 const endDate = ref(today)
 const stationId = ref('')
@@ -16,6 +18,7 @@ const page = ref(1)
 const loading = ref(false)
 const errorMessage = ref('')
 const loaded = ref(false)
+// Controla la visibilidad del panel de filtros; no interviene en la consulta.
 const isSidebarOpen = ref(false)
 
 const COLUMNS = [
@@ -31,6 +34,7 @@ const shownColumns = computed(() => COLUMNS.filter(column => visibleColumns.valu
 const columnCount = computed(() => Math.max(1, shownColumns.value.length))
 const isShown = key => visibleColumns.value.includes(key)
 
+// Preferencias de presentación controladas por los selectores y controles de tabla.
 const viewMode = ref('table')
 const expandedDays = reactive(new Set())
 const expandedHours = reactive(new Set())
@@ -245,6 +249,7 @@ async function loadReadings() {
       loaded.value = true
     } else {
       errorMessage.value = `No se pudieron cargar las lecturas: ${error.message}`
+      loaded.value = true
     }
   } finally {
     loading.value = false
@@ -261,13 +266,13 @@ function clearFilters() {
   loadReadings()
 }
 
-onMounted(async () => {
-  try {
-    stations.value = await getStations()
-  } catch (error) {
-    errorMessage.value = `No se pudieron cargar las estaciones: ${error.message}`
-  }
-  await loadReadings()
+onMounted(() => {
+  getStations()
+    .then(data => { stations.value = data })
+    .catch(error => {
+      if (!errorMessage.value) errorMessage.value = `No se pudieron cargar las estaciones: ${error.message}`
+    })
+  loadReadings()
 })
 </script>
 
@@ -432,7 +437,7 @@ onMounted(async () => {
                 </template>
               </template>
               <tr v-else-if="!visibleReadings.length">
-                <td :colspan="columnCount" class="empty">{{ loaded ? 'No hay lecturas para los filtros seleccionados.' : 'Selecciona un periodo para consultar.' }}</td>
+                <td :colspan="columnCount" class="empty">{{ errorMessage && loaded ? 'No fue posible consultar las lecturas.' : loaded ? 'No hay lecturas para los filtros seleccionados.' : 'Selecciona un periodo para consultar.' }}</td>
               </tr>
               <tr v-for="reading in visibleReadings" v-else-if="viewMode === 'table'" :key="`${reading.id_station}-${reading.date.toISOString()}`">
                 <td v-if="isShown('date')" class="mono">{{ formatDate(reading.date) }}</td>
@@ -453,5 +458,5 @@ onMounted(async () => {
       </section>
     </div>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Resultados</span><span>GET /api/estaciones/rango</span></footer>
+  <footer class="site-footer"><span>Viento Norte / Resultados</span><span>GET /api/estaciones/busqueda</span></footer>
 </template>
