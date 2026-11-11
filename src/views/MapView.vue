@@ -1,7 +1,8 @@
 <script setup>
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getReadingsRange, getStations } from '@/services/api'
+import { parseScaleBounds } from '@/services/mapScale'
 import { loadExternalScript } from '@/utils/externalScript'
 
 const route = useRoute()
@@ -11,22 +12,28 @@ const temperatureByStation = ref(new Map())
 const averageTemperatureByStation = ref(new Map())
 const windByStation = ref(new Map())
 const temperatureRange = ref({ minimum: null, maximum: null })
-const windRange = ref({ minimum: 0, maximum: 10 })
 const dailyReadingCount = ref(0)
 const loading = ref(true)
 const readingsLoading = ref(true)
 const mapError = ref('')
 const readingsError = ref('')
-// Selecciones hechas en el panel: una sola capa meteorológica y un mapa base.
-const activeWeatherLayer = ref('temperature')
-const activeBaseMap = ref('osm')
+const layerError = ref('')
+const activeWeatherLayer = ref('none')
 let leafletMap = null
 let temperatureFieldLayer = null
 let windHeatLayer = null
-let baseLayers = {}
 const markers = new Map()
 const TARGET_CITY = 'chetumal'
 const MAX_WIND_SPEED = 10
+const scaleRanges = reactive({
+  temperature: { minimum: null, maximum: null },
+  wind: { minimum: 0, maximum: MAX_WIND_SPEED },
+})
+const scaleInputs = reactive({
+  temperature: { minimum: '', maximum: '' },
+  wind: { minimum: 0, maximum: MAX_WIND_SPEED },
+})
+const scaleError = ref('')
 const TEMPERATURE_RASTER_SIZE = 256
 const TEMPERATURE_GRADIENT = [
   { value: 0, color: [41, 16, 74] },
@@ -101,18 +108,11 @@ function createMap() {
   if (!leaflet || !mapElement.value) throw new Error('No se pudo inicializar el mapa.')
 
   leafletMap = leaflet.map(mapElement.value, { preferCanvas: true }).setView([18.53, -88.29], 12)
-  const openStreetMap = leaflet.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  leaflet.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; OpenStreetMap contributors',
     className: 'map-base-monochrome',
     maxZoom: 18,
   }).addTo(leafletMap)
-  const cartoVoyager = leaflet.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-    className: 'map-base-monochrome',
-    subdomains: 'abcd',
-    maxZoom: 20,
-  })
-  baseLayers = { osm: openStreetMap, voyager: cartoVoyager }
   leaflet.control.scale({ imperial: false }).addTo(leafletMap)
 
   const bounds = []
@@ -140,16 +140,6 @@ function createMap() {
   leafletMap.on('moveend', renderWeatherLayers)
 }
 
-function changeBaseMap(layer) {
-  const nextLayer = baseLayers[layer]
-  if (!leafletMap || !nextLayer) return
-  for (const baseLayer of Object.values(baseLayers)) {
-    if (leafletMap.hasLayer(baseLayer)) leafletMap.removeLayer(baseLayer)
-  }
-  nextLayer.addTo(leafletMap)
-  activeBaseMap.value = layer
-}
-
 function temperatureColor(value) {
   const upperIndex = TEMPERATURE_GRADIENT.findIndex(stop => stop.value >= value)
   const upper = TEMPERATURE_GRADIENT[upperIndex === -1 ? TEMPERATURE_GRADIENT.length - 1 : upperIndex]
@@ -161,7 +151,7 @@ function temperatureColor(value) {
 }
 
 function renderTemperatureField() {
-  const { minimum, maximum } = temperatureRange.value
+  const { minimum, maximum } = scaleRanges.temperature
   if (!leafletMap || minimum == null || maximum == null) return
 
   const bounds = leafletMap.getBounds()
@@ -229,7 +219,7 @@ function renderTemperatureField() {
   for (const marker of markers.values()) marker.bringToFront()
 }
 
-function buildInterpolatedHeatPoints(valueAccessor, { valueMin, valueMax, clampMin, clampMax, normalizeValue, gridSize = 18 } = {}) {
+function buildInterpolatedHeatPoints(valueAccessor, { valueMin, valueMax, gridSize = 18 }) {
   if (!leafletMap || !stations.value.length) return []
 
   const bounds = leafletMap.getBounds()
@@ -267,9 +257,8 @@ function buildInterpolatedHeatPoints(valueAccessor, { valueMin, valueMax, clampM
       if (!totalWeight) continue
 
       const interpolatedValue = totalValue / totalWeight
-      const normalized = normalizeValue
-        ? normalizeValue(interpolatedValue, { valueMin, valueMax, clampMin, clampMax })
-        : 0.15 + ((interpolatedValue - valueMin) / (valueMax - valueMin || 1)) * 0.85
+      const ratio = Math.min(Math.max((interpolatedValue - valueMin) / (valueMax - valueMin), 0), 1)
+      const normalized = 0.15 + ratio * 0.85
 
       points.push([lat, lng, Math.min(Math.max(normalized, 0), 1)])
     }
@@ -293,16 +282,8 @@ function renderWeatherLayers() {
     const points = buildInterpolatedHeatPoints(
       station => windFor(station.id_station)?.windspeedmph,
       {
-        valueMin: 0,
-        valueMax: MAX_WIND_SPEED,
-        clampMin: 0,
-        clampMax: MAX_WIND_SPEED,
-        normalizeValue: (value, { valueMin, valueMax, clampMin, clampMax }) => {
-          const min = Number.isFinite(valueMin) ? valueMin : clampMin
-          const max = Number.isFinite(valueMax) ? valueMax : clampMax
-          const safeValue = Math.min(Math.max(value, min), max)
-          return 0.15 + (Math.min((safeValue - min) / (max - min || 1), 1) * 0.85)
-        },
+        valueMin: scaleRanges.wind.minimum,
+        valueMax: scaleRanges.wind.maximum,
       },
     )
 
@@ -321,14 +302,12 @@ function renderWeatherLayers() {
 
 async function loadWeatherReadings() {
   try {
-    const [, readings] = await Promise.all([
-      loadExternalScript('https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js', 'L.heatLayer'),
-      getReadingsRange({
-        startDate: readingsDate,
-        endDate: readingsDate,
-        stationIds: stations.value.map(station => Number(station.id_station)),
-      }),
-    ])
+    if (!stations.value.length) return
+    const readings = await getReadingsRange({
+      startDate: readingsDate,
+      endDate: readingsDate,
+      stationIds: stations.value.map(station => Number(station.id_station)),
+    })
 
     readings.sort((left, right) => right.date - left.date)
     dailyReadingCount.value = readings.length
@@ -361,12 +340,9 @@ async function loadWeatherReadings() {
     )
     windByStation.value = latestWind
     temperatureRange.value = Number.isFinite(minimumTemperature)
-      ? { minimum: minimumTemperature, maximum: maximumTemperature }
+      ? { minimum: Math.floor(minimumTemperature * 100) / 100, maximum: Math.ceil(maximumTemperature * 100) / 100 }
       : { minimum: null, maximum: null }
-    const speeds = [...latestWind.values()].map(reading => reading.windspeedmph)
-    windRange.value = speeds.length
-      ? { minimum: Math.min(...speeds), maximum: Math.max(...speeds) }
-      : { minimum: 0, maximum: MAX_WIND_SPEED }
+    resetScale('temperature', false)
     for (const [stationId, marker] of markers) {
       const station = stations.value.find(item => Number(item.id_station) === stationId)
       if (station) marker.setPopupContent(stationPopup(station, [Number(station.latitude), Number(station.longitude)]))
@@ -382,8 +358,45 @@ async function loadWeatherReadings() {
   }
 }
 
-function setWeatherLayer(layer) {
+async function setWeatherLayer(layer) {
   activeWeatherLayer.value = layer
+  layerError.value = ''
+  scaleError.value = ''
+  renderWeatherLayers()
+  if (layer !== 'wind') return
+  try {
+    await loadExternalScript('https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js', 'L.heatLayer')
+    if (activeWeatherLayer.value === 'wind') renderWeatherLayers()
+  } catch (error) {
+    if (activeWeatherLayer.value === 'wind') {
+      activeWeatherLayer.value = 'none'
+      layerError.value = `No se pudo cargar la capa de viento: ${error.message}`
+      console.error('No se pudo cargar la capa de viento', error)
+    }
+  }
+}
+
+function resetScale(layer, redraw = true) {
+  const range = layer === 'temperature'
+    ? temperatureRange.value
+    : { minimum: 0, maximum: MAX_WIND_SPEED }
+  Object.assign(scaleRanges[layer], range)
+  scaleInputs[layer].minimum = range.minimum ?? ''
+  scaleInputs[layer].maximum = range.maximum ?? ''
+  scaleError.value = ''
+  if (redraw) renderWeatherLayers()
+}
+
+function applyScale() {
+  const layer = activeWeatherLayer.value
+  if (layer === 'none') return
+  const bounds = parseScaleBounds(scaleInputs[layer], layer)
+  if (bounds.error) {
+    scaleError.value = bounds.error
+    return
+  }
+  Object.assign(scaleRanges[layer], bounds)
+  scaleError.value = ''
   renderWeatherLayers()
 }
 
@@ -428,7 +441,6 @@ watch(
 onUnmounted(() => {
   leafletMap?.remove()
   leafletMap = null
-  baseLayers = {}
   markers.clear()
 })
 </script>
@@ -440,16 +452,9 @@ onUnmounted(() => {
     </section>
     <aside class="map-sidebar map-sidebar-panel">
       <section class="map-control-section">
-        <h2>Mapa base</h2>
-        <div class="map-button-group" aria-label="Seleccionar mapa base">
-          <button type="button" :aria-pressed="activeBaseMap === 'osm'" @click="changeBaseMap('osm')">OpenStreetMap</button>
-          <button type="button" :aria-pressed="activeBaseMap === 'voyager'" @click="changeBaseMap('voyager')">Carto Voyager</button>
-        </div>
-      </section>
-
-      <section class="map-control-section">
         <h2>Capa meteorológica</h2>
         <div class="map-button-group" aria-label="Seleccionar capa meteorológica">
+          <button type="button" :aria-pressed="activeWeatherLayer === 'none'" @click="setWeatherLayer('none')">Sin capa</button>
           <button
             type="button"
             :aria-pressed="activeWeatherLayer === 'temperature'"
@@ -463,6 +468,25 @@ onUnmounted(() => {
             @click="setWeatherLayer('wind')"
           >Viento</button>
         </div>
+        <p v-if="layerError" class="error" role="alert">{{ layerError }}</p>
+      </section>
+
+      <section v-if="activeWeatherLayer !== 'none'" class="map-control-section">
+        <h2>Escala de {{ activeWeatherLayer === 'temperature' ? 'temperatura (°C)' : 'viento (m/s)' }}</h2>
+        <form class="map-scale-form" novalidate @submit.prevent="applyScale">
+          <label>Mínimo
+            <input v-model="scaleInputs[activeWeatherLayer].minimum" type="number" step="any" />
+          </label>
+          <label>Máximo
+            <input v-model="scaleInputs[activeWeatherLayer].maximum" type="number" step="any" />
+          </label>
+          <div class="map-scale-actions">
+            <button class="button button-primary" type="submit">Aplicar</button>
+            <button class="button" type="button" @click="resetScale(activeWeatherLayer)">Restablecer</button>
+          </div>
+          <p v-if="scaleError" class="error" role="alert">{{ scaleError }}</p>
+        </form>
+        <p class="map-sidebar-note">Los valores fuera del rango usan los colores de los extremos.</p>
       </section>
 
       <section class="map-control-section">
@@ -476,19 +500,19 @@ onUnmounted(() => {
           <div><dt>Lecturas del día</dt><dd>{{ dailyReadingCount.toLocaleString('es-MX') }}</dd></div>
         </dl>
         <div v-if="activeWeatherLayer === 'temperature'" class="map-heat-legend">
-          <h3>Rango diario de temperatura (°C)</h3>
+          <h3>Escala de temperatura (°C)</h3>
           <div class="heat-gradient heat-gradient-temperature" aria-hidden="true"></div>
           <div class="heat-legend-labels">
-            <span>{{ temperatureRange.minimum == null ? '—' : `${temperatureRange.minimum.toFixed(1)} °C` }}</span>
-            <span>{{ temperatureRange.maximum == null ? '—' : `${temperatureRange.maximum.toFixed(1)} °C` }}</span>
+            <span>{{ scaleRanges.temperature.minimum == null ? '—' : `${scaleRanges.temperature.minimum} °C` }}</span>
+            <span>{{ scaleRanges.temperature.maximum == null ? '—' : `${scaleRanges.temperature.maximum} °C` }}</span>
           </div>
         </div>
-        <div v-else class="map-heat-legend">
+        <div v-else-if="activeWeatherLayer === 'wind'" class="map-heat-legend">
           <h3>Viento (m/s)</h3>
           <div class="heat-gradient heat-gradient-wind" aria-hidden="true"></div>
           <div class="heat-legend-labels">
-            <span>{{ windRange.minimum.toFixed(1) }} m/s</span>
-            <span>{{ windRange.maximum.toFixed(1) }} m/s</span>
+            <span>{{ scaleRanges.wind.minimum }} m/s</span>
+            <span>{{ scaleRanges.wind.maximum }} m/s</span>
           </div>
         </div>
         <div v-if="!readingsLoading && !readingsError" class="map-legend"><span class="legend-dot"></span><span>Estación meteorológica</span></div>
@@ -513,5 +537,5 @@ onUnmounted(() => {
       </section>
     </aside>
   </main>
-  <footer class="site-footer"><span>Chetuweather / Mapa</span><span>GET /api/estaciones/estacion</span></footer>
+  <footer class="site-footer"><span>Chetuweather / Mapa</span><span>GET /api/Estaciones/estacion</span></footer>
 </template>

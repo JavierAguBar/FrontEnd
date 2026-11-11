@@ -36,10 +36,17 @@ const state = reactive({ session: readSession(), email: localStorage.getItem(EMA
 
 export const isLoggedIn = computed(() => Boolean(state.session))
 export const session = computed(() => state.session)
-const roleName = () => String(state.session?.nombrerol || '').toLowerCase()
-export const isAdmin = computed(() => roleName() === 'administrador')
+export const ROLE_OPTIONS = Object.freeze({ 1: 'Administrador', 2: 'Registrado', 3: 'Investigador' })
+export const userRole = computed(() => {
+  const name = String(state.session?.nombrerol || '').trim()
+  if (name && name.toLowerCase() !== 'sinrol') return name
+  const id = state.session?.rol
+  return Object.hasOwn(ROLE_OPTIONS, id) ? ROLE_OPTIONS[id] : ''
+})
+const roleName = computed(() => userRole.value.toLowerCase())
+export const isAdmin = computed(() => roleName.value === 'administrador')
 // Investigadores y administradores acceden a Estaciones.
-export const isResearcher = computed(() => roleName() === 'investigador' || isAdmin.value)
+export const isResearcher = computed(() => roleName.value === 'investigador' || isAdmin.value)
 export const userEmail = computed(() => state.email)
 export const username = computed(() => state.username || state.email)
 

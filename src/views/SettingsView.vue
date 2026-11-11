@@ -1,10 +1,9 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { apiGet, apiPost } from '@/services/api'
-import { userEmail } from '@/services/auth'
+import { ROLE_OPTIONS, session, userEmail, userRole } from '@/services/auth'
 import { QUANTITIES, selectedUnits } from '@/services/units'
 import { fetchPreferences, savePreferences } from '@/services/preferences'
-import { session } from '@/services/auth'
 
 // Valores que el usuario puede cambiar en los formularios; el servidor debe
 // autorizar roles y validar preferencias, motivos y contraseñas al recibirlos.
@@ -13,8 +12,7 @@ const notificaciones = ref(true)
 const prefsMessage = reactive({ text: '', error: false })
 const savingPrefs = ref(false)
 
-const ROLE_OPTIONS = { 1: 'Administrador', 2: 'Registrado', 3: 'Investigador' }
-const currentRole = computed(() => session.value?.nombrerol || '—')
+const currentRole = computed(() => userRole.value || '—')
 const currentRoleId = computed(() => Number(session.value?.rol))
 const requestableRoles = computed(() => Object.entries(ROLE_OPTIONS).filter(([id]) => Number(id) !== currentRoleId.value))
 const requestedRole = ref('')

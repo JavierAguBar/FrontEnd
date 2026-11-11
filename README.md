@@ -10,7 +10,7 @@ implementación heredada y no forman parte de las rutas SPA activas.
 | Ruta | Archivo | Responsabilidad |
 | --- | --- | --- |
 | `/` | `src/views/HomeView.vue` | Resumen meteorológico reciente. |
-| `/mapa` | `src/views/MapView.vue` | Mapa Leaflet, estaciones de Chetumal y capas meteorológicas. |
+| `/mapa` | `src/views/MapView.vue` | Mapa OpenStreetMap, estaciones de Chetumal y capas meteorológicas con escala ajustable. |
 | `/estaciones` | `src/views/StationsView.vue` | Inventario con búsqueda y filtro por ciudad. |
 | `/resultados` | `src/views/ResultsView.vue` | Consulta, filtrado, orden y exportación de lecturas. |
 | `/graficas` | `src/views/ChartsView.vue` | Series meteorológicas con Chart.js. |
@@ -21,8 +21,13 @@ implementación heredada y no forman parte de las rutas SPA activas.
 ### Módulos compartidos
 
 - `src/services/api.js`: URL base, peticiones HTTP, errores y normalización de
-  lecturas.
+  lecturas. Los datos crudos de temperatura, viento, lluvia y presión se
+  convierten de °F, mph, pulgadas e inHg a °C, m/s, mm y hPa.
 - `src/services/auth.js`: estado de sesión y operaciones de autenticación.
+  Cuando el token no incluye un nombre de rol válido o indica `SinRol`, la
+  interfaz usa su identificador: 1 administrador, 2 registrado y 3 investigador.
+  Esto solo determina la presentación; el backend debe resolver y autorizar
+  los roles por separado.
 - `src/services/units.js` y `src/services/preferences.js`: conversiones y
   preferencias locales o del perfil.
 - `src/services/monitoring.js`: sondeo de estaciones, umbrales y alertas.
@@ -49,7 +54,7 @@ Principales controles de la SPA:
 | `StationsView.vue` | Búsqueda y ciudad seleccionada. |
 | `ResultsView.vue` | Fechas, estación, orden, columnas visibles, unidades y modo de presentación. |
 | `ChartsView.vue` | Fechas, métrica, estación, tipo de gráfica, unidades y color de cada serie. |
-| `MapView.vue` | Mapa base y capa meteorológica seleccionados. |
+| `MapView.vue` | Capa meteorológica y rango de colores de temperatura o viento. |
 | `SettingsView.vue` | Unidades, notificaciones, rol solicitado, motivo y contraseñas. |
 | `AdminMonitorView.vue` | Filtro de estado. |
 | `AdminAlertsView.vue` | Filtro de alertas y umbrales de aviso/críticos. |
@@ -71,6 +76,7 @@ Desde este directorio:
 npm install
 npm run dev
 npm run build
+node --test tests/*.test.js
 ```
 
 Durante el desarrollo, las peticiones `/api` se reenvían a

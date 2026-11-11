@@ -3,7 +3,7 @@
 const configuredBase = import.meta.env.VITE_API_BASE_URL || window.APP_CONFIG?.apiBase
 // Dirección suministrada por configuración del despliegue; no debe contener
 // secretos y las rutas de API deben validar toda entrada recibida del cliente.
-const API_BASE = (configuredBase || 'http://localhost:5000/api').replace(/\/+$/, '')
+const API_BASE = (configuredBase || 'http://localhost:8001/api').replace(/\/+$/, '')
 const API_REQUEST_TIMEOUT_MS = 15_000
 const API_RETRY_DELAY_MS = 2_000
 
@@ -102,7 +102,7 @@ export async function apiGet(path, { signal, retries = 1 } = {}) {
 
 /** Obtiene el inventario de estaciones desde la ruta pública del backend. */
 export function getStations(options) {
-  return apiGet('/estaciones/estacion', options)
+  return apiGet('/Estaciones/estacion', options)
 }
 
 /** Centraliza columnas y filtro de estaciones para las búsquedas por fecha. */
@@ -110,7 +110,7 @@ function buildRangeParameters({ startDate, endDate, stationIds = [] }) {
   // Estos argumentos proceden del estado de las vistas y pueden modificarse
   // en el navegador; son parámetros de petición, no una política de acceso.
   const parameters = new URLSearchParams({
-    columnas: 'date,id_station,viento,temperatura,humedad,presion,lluvia,sistema',
+    columnas: 'date,id_station,tempf,tempinf,dewPoint,dewPointin,feelsLike,feelsLikein,humidity,humidityin,windspeedmph,windgustmph,maxdailygust,winddir,winddir_avg10m,hourlyrainin,eventrainin,dailyrainin,weeklyrainin,monthlyrainin,yearlyrainin,totalrainin,baromrelin,baromabsin,battout',
   })
   if (stationIds.length) parameters.set('estaciones', stationIds.join(','))
   return { parameters, startDate, endDate }
@@ -118,7 +118,8 @@ function buildRangeParameters({ startDate, endDate, stationIds = [] }) {
 
 /**
  * Adapta el documento meteorológico al modelo usado por las vistas Vue.
- * Los códigos numéricos corresponden al catálogo de parámetros del equipo.
+ * Las lecturas crudas usan °F, mph y pulgadas; el modelo de la vista usa SI.
+ * Los valores agrupados del catálogo ya están estandarizados.
  */
 function normalizeReading(reading) {
   // Los valores del servidor se convierten al modelo de la vista, no se asumen
@@ -127,38 +128,45 @@ function normalizeReading(reading) {
   const date = dateValue?.$numberLong
     ? new Date(Number(dateValue.$numberLong))
     : new Date(dateValue)
-  const numberAt = (group, key) => {
-    const value = reading[group]?.[key]
-    return value == null || value === '' ? null : Number(value)
+  const numberAt = (field, group, key, convertRaw = value => value) => {
+    const raw = reading[field]
+    const value = raw ?? reading[group]?.[key]
+    if (value == null || value === '') return null
+    const number = Number(value)
+    return raw == null ? number : convertRaw(number)
   }
+  const celsius = value => (value - 32) * 5 / 9
+  const metersPerSecond = value => value * 0.44704
+  const millimeters = value => value * 25.4
+  const hectopascals = value => value * 33.8639
 
   return {
     ...reading,
     date,
     id_station: Number(reading.id_station),
-    tempf: numberAt('temperatura', '11'),
-    tempinf: numberAt('temperatura', '13'),
-    dewPoint: numberAt('temperatura', '15'),
-    dewPointin: numberAt('temperatura', '16'),
-    feelsLike: numberAt('temperatura', '17'),
-    feelsLikein: numberAt('temperatura', '18'),
-    humidity: numberAt('humedad', '12'),
-    humidityin: numberAt('humedad', '14'),
-    windspeedmph: numberAt('viento', '21'),
-    windgustmph: numberAt('viento', '22'),
-    maxdailygust: numberAt('viento', '23'),
-    winddir: numberAt('viento', '24'),
-    winddir_avg10m: numberAt('viento', '25'),
-    hourlyrainin: numberAt('lluvia', '31'),
-    eventrainin: numberAt('lluvia', '32'),
-    dailyrainin: numberAt('lluvia', '33'),
-    weeklyrainin: numberAt('lluvia', '34'),
-    monthlyrainin: numberAt('lluvia', '35'),
-    yearlyrainin: numberAt('lluvia', '36'),
-    totalrainin: numberAt('lluvia', '37'),
-    baromrelin: numberAt('presion', '41'),
-    baromabsin: numberAt('presion', '42'),
-    battout: numberAt('sistema', '51'),
+    tempf: numberAt('tempf', 'temperatura', '11', celsius),
+    tempinf: numberAt('tempinf', 'temperatura', '13', celsius),
+    dewPoint: numberAt('dewPoint', 'temperatura', '15', celsius),
+    dewPointin: numberAt('dewPointin', 'temperatura', '16', celsius),
+    feelsLike: numberAt('feelsLike', 'temperatura', '17', celsius),
+    feelsLikein: numberAt('feelsLikein', 'temperatura', '18', celsius),
+    humidity: numberAt('humidity', 'humedad', '12'),
+    humidityin: numberAt('humidityin', 'humedad', '14'),
+    windspeedmph: numberAt('windspeedmph', 'viento', '21', metersPerSecond),
+    windgustmph: numberAt('windgustmph', 'viento', '22', metersPerSecond),
+    maxdailygust: numberAt('maxdailygust', 'viento', '23', metersPerSecond),
+    winddir: numberAt('winddir', 'viento', '24'),
+    winddir_avg10m: numberAt('winddir_avg10m', 'viento', '25'),
+    hourlyrainin: numberAt('hourlyrainin', 'lluvia', '31', millimeters),
+    eventrainin: numberAt('eventrainin', 'lluvia', '32', millimeters),
+    dailyrainin: numberAt('dailyrainin', 'lluvia', '33', millimeters),
+    weeklyrainin: numberAt('weeklyrainin', 'lluvia', '34', millimeters),
+    monthlyrainin: numberAt('monthlyrainin', 'lluvia', '35', millimeters),
+    yearlyrainin: numberAt('yearlyrainin', 'lluvia', '36', millimeters),
+    totalrainin: numberAt('totalrainin', 'lluvia', '37', millimeters),
+    baromrelin: numberAt('baromrelin', 'presion', '41', hectopascals),
+    baromabsin: numberAt('baromabsin', 'presion', '42', hectopascals),
+    battout: numberAt('battout', 'sistema', '51'),
   }
 }
 
@@ -167,7 +175,7 @@ async function getReadingsForDay(day, stationIds, options) {
   const { parameters } = buildRangeParameters({ stationIds })
   parameters.set('day', day)
   try {
-    return await apiGet(`/estaciones/busqueda?${parameters}`, options)
+    return await apiGet(`/consulta_crudos/busqueda?${parameters}`, options)
   } catch (error) {
     if (error.status === 404) return []
     throw error
