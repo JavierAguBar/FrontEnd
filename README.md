@@ -50,7 +50,7 @@ Principales controles de la SPA:
 
 | Vista o módulo | Estado que puede cambiar el usuario |
 | --- | --- |
-| `AuthDialog.vue` | Correo/usuario, nombre, apellidos y contraseña. |
+| `AuthDialog.vue` | Correo, nombre de usuario, nombre, apellidos y contraseña. |
 | `StationsView.vue` | Búsqueda y ciudad seleccionada. |
 | `ResultsView.vue` | Fechas, estación, orden, columnas visibles, unidades y modo de presentación. |
 | `ChartsView.vue` | Fechas, métrica, estación, tipo de gráfica, unidades y color de cada serie. |

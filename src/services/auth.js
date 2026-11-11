@@ -79,19 +79,27 @@ function saveTokens({ access_token: access, refresh_token: refresh }) {
 
 /** Inicia sesión con correo o nombre de usuario. */
 export async function login(email, password) {
-  const username = email.trim()
-  saveTokens(await apiPost('/login', { username, password }))
-  localStorage.setItem(EMAIL_KEY, username)
-  state.email = username
+  const identifier = email.trim()
+  const credentials = identifier.includes('@')
+    ? { correo: identifier, password }
+    : { username: identifier, password }
+  saveTokens(await apiPost('/login', credentials))
+  localStorage.setItem(EMAIL_KEY, identifier)
+  state.email = identifier
   state.username = ''
   await loadProfile()
 }
 
 /** Registra un usuario normal con su correo y abre su sesión. */
-export async function register({ email, name, lastname, password }) {
+export async function register({ email, username, name, lastname, password }) {
   const correo = email.trim().toLowerCase()
-  await apiPost('/signup', { correo, username: correo, name: name.trim(), lastname: lastname.trim(), password })
-  await login(correo, password)
+  const user = username.trim()
+  await apiPost('/signup', { correo, username: user, name: name.trim(), lastname: lastname.trim(), password })
+  await login(user, password)
+  localStorage.setItem(EMAIL_KEY, correo)
+  localStorage.setItem(USERNAME_KEY, user)
+  state.email = correo
+  state.username = user
 }
 
 export function logout() {

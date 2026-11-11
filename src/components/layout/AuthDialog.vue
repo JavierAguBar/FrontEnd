@@ -8,6 +8,7 @@ const email = ref('')
 const password = ref('')
 const name = ref('')
 const lastname = ref('')
+const username = ref('')
 const errorMessage = ref('')
 const submitting = ref(false)
 const dialog = ref(null)
@@ -26,7 +27,7 @@ async function submit() {
   submitting.value = true
   try {
     if (isRegister.value) {
-      await register({ email: email.value, name: name.value, lastname: lastname.value, password: password.value })
+      await register({ email: email.value, username: username.value, name: name.value, lastname: lastname.value, password: password.value })
     } else {
       await login(email.value, password.value)
     }
@@ -52,6 +53,7 @@ async function submit() {
       <template v-if="isRegister">
         <label>Nombre<input v-model="name" type="text" required autocomplete="given-name" /></label>
         <label>Apellidos<input v-model="lastname" type="text" required autocomplete="family-name" /></label>
+        <label>Nombre de usuario<input v-model.trim="username" type="text" required pattern="[^@\s]+" title="El usuario no debe contener espacios ni el símbolo @" autocomplete="username" /></label>
       </template>
       <label>{{ isRegister ? 'Correo electrónico' : 'Correo o usuario' }}<input v-model="email" :type="isRegister ? 'email' : 'text'" required :autocomplete="isRegister ? 'email' : 'username'" /></label>
       <label>Contraseña<input v-model="password" type="password" required :minlength="isRegister ? 6 : undefined" :autocomplete="isRegister ? 'new-password' : 'current-password'" /></label>

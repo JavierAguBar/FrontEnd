@@ -7,6 +7,10 @@ const tokenFor = payload => `header.${Buffer.from(JSON.stringify(payload)).toStr
 let nextToken
 let server
 let auth
+let loginRequest
+let loginStatus = 200
+let signupRequest
+let signupStatus = 201
 
 before(async () => {
   globalThis.localStorage = {
@@ -16,9 +20,18 @@ before(async () => {
   }
   globalThis.window = { dispatchEvent() {} }
   globalThis.CustomEvent = class CustomEvent {}
-  globalThis.fetch = async url => {
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/signup')) {
+      signupRequest = JSON.parse(options.body)
+      return signupStatus === 201
+        ? { ok: true, status: 201, json: async () => ({ msg: 'Usuario Registrado' }) }
+        : { ok: false, status: signupStatus, json: async () => ({ detail: 'El correo electrónico ya está registrado' }) }
+    }
     if (url.endsWith('/login')) {
-      return { ok: true, json: async () => ({ access_token: nextToken }) }
+      loginRequest = JSON.parse(options.body)
+      return loginStatus === 200
+        ? { ok: true, status: 200, json: async () => ({ access_token: nextToken }) }
+        : { ok: false, status: loginStatus, json: async () => ({ detail: 'Usuario o contraseña incorrectos' }) }
     }
     return { ok: false, status: 404, json: async () => ({ detail: 'No encontrado' }) }
   }
@@ -63,4 +76,43 @@ test('respeta el nombre de rol explícito de la API', async () => {
   await auth.login('usuario', 'contraseña')
   assert.equal(auth.isAdmin.value, false)
   assert.equal(auth.isResearcher.value, true)
+})
+
+test('envía el correo o el nombre de usuario en el campo correspondiente', async () => {
+  nextToken = tokenFor({ rol: 2, nombrerol: 'Registrado' })
+  await auth.login('  persona@ejemplo.com  ', 'clave')
+  assert.deepEqual(loginRequest, { correo: 'persona@ejemplo.com', password: 'clave' })
+  await auth.login('  persona  ', 'clave')
+  assert.deepEqual(loginRequest, { username: 'persona', password: 'clave' })
+})
+
+test('propaga errores de autenticación sin iniciar sesión', async () => {
+  auth.logout()
+  loginStatus = 401
+  await assert.rejects(auth.login('persona@ejemplo.com', 'incorrecta'), { status: 401 })
+  assert.deepEqual(loginRequest, { correo: 'persona@ejemplo.com', password: 'incorrecta' })
+  assert.equal(auth.isLoggedIn.value, false)
+  loginStatus = 200
+})
+
+test('registra el nombre de usuario separado del correo e inicia sesión', async () => {
+  nextToken = tokenFor({ rol: 2, nombrerol: 'Registrado' })
+  await auth.register({ email: '  Persona@Ejemplo.com ', username: '  persona  ', name: ' Ana ', lastname: ' Ruiz ', password: 'clave' })
+  assert.deepEqual(signupRequest, { correo: 'persona@ejemplo.com', username: 'persona', name: 'Ana', lastname: 'Ruiz', password: 'clave' })
+  assert.deepEqual(loginRequest, { username: 'persona', password: 'clave' })
+  assert.equal(auth.username.value, 'persona')
+  assert.equal(auth.userEmail.value, 'persona@ejemplo.com')
+})
+
+test('informa el error de registro duplicado y no inicia sesión', async () => {
+  auth.logout()
+  signupStatus = 400
+  loginRequest = undefined
+  await assert.rejects(
+    auth.register({ email: 'persona@ejemplo.com', username: 'persona', name: 'Ana', lastname: 'Ruiz', password: 'clave' }),
+    { status: 400, message: 'El correo electrónico ya está registrado' },
+  )
+  assert.equal(loginRequest, undefined)
+  assert.equal(auth.isLoggedIn.value, false)
+  signupStatus = 201
 })
