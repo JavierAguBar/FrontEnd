@@ -3,7 +3,7 @@
 const configuredBase = import.meta.env.VITE_API_BASE_URL || window.APP_CONFIG?.apiBase
 // Dirección suministrada por configuración del despliegue; no debe contener
 // secretos y las rutas de API deben validar toda entrada recibida del cliente.
-const API_BASE = (configuredBase || 'http://localhost:8001/api').replace(/\/+$/, '')
+const API_BASE = (configuredBase || 'http://192.168.3.41:8001/api').replace(/\/+$/, '')
 const API_REQUEST_TIMEOUT_MS = 15_000
 const API_RETRY_DELAY_MS = 2_000
 
@@ -16,6 +16,23 @@ export class ApiError extends Error {
     this.detail = detail
     this.payload = payload
   }
+}
+
+const SAFE_USER_ERRORS = new Set([
+  'El nombre de usuario ya está registrado',
+  'El correo electrónico ya está registrado',
+  'El nombre de usuario o correo electrónico ya está registrado',
+  'El usuario no debe contener espacios ni el símbolo @',
+  'Usuario o contraseña incorrectos',
+])
+
+/** Presenta errores conocidos sin mostrar detalles internos recibidos del servidor. */
+export function userErrorMessage(error) {
+  if (error instanceof ApiError && error.status < 500 && SAFE_USER_ERRORS.has(error.message)) return error.message
+  if (error?.status === 401) return 'La sesión no es válida o ha caducado.'
+  if (error?.status === 403) return 'No tienes permiso para realizar esta operación.'
+  if (error?.status === 422) return 'Revisa los datos introducidos.'
+  return 'Inténtalo de nuevo más tarde.'
 }
 
 function notifyConnection(connected) {

@@ -1,4 +1,4 @@
-import { getCharts, getStations } from '../src/services/api.js';
+import { getCharts, getStations, userErrorMessage } from '../src/services/api.js';
 const metricLabels = {
     windspeedmph: 'Velocidad del viento',
     tempf: 'Temperatura',
@@ -240,12 +240,12 @@ async function loadGraph() {
         renderChart(data);
         const status = document.querySelector('.status-pill');
         status.classList.remove('is-offline');
-        status.innerHTML = '<i></i> MongoDB conectado';
+        status.innerHTML = '<i></i> Servicio disponible';
         window.dispatchEvent(new CustomEvent('api-status', { detail: { connected: true } }));
     } catch (error) {
         if (requestId !== graphRequestId) return;
         chartMessage.hidden = false;
-        chartMessage.textContent = `No se pudieron cargar las gráficas: ${error.message}. Verifica que la API esté activa.`;
+        chartMessage.textContent = `No se pudieron cargar las gráficas: ${userErrorMessage(error)}`;
         updateSummary([], '');
         document.querySelector('#reading-count').textContent = '—';
         const status = document.querySelector('.status-pill');

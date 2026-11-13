@@ -24,10 +24,8 @@ const closeMenuOutside = event => {
 const connectionState = ref(null)
 const connectionLabel = computed(() => {
   // El estado se inicializa con la primera respuesta de la capa API.
-  if (connectionState.value === null) return 'Comprobando API'
-  // Es el estado de respuesta API expuesto por services/api.js, no una prueba
-  // independiente que este componente realice contra el servidor MongoDB.
-  return connectionState.value ? 'MongoDB conectado' : 'API sin conexión'
+  if (connectionState.value === null) return 'Comprobando conexión'
+  return connectionState.value ? 'Servicio disponible' : 'Servicio no disponible'
 })
 
 function updateConnectionStatus(event) {

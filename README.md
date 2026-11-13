@@ -54,7 +54,7 @@ Principales controles de la SPA:
 | `StationsView.vue` | Búsqueda y ciudad seleccionada. |
 | `ResultsView.vue` | Fechas, estación, orden, columnas visibles, unidades y modo de presentación. |
 | `ChartsView.vue` | Fechas, métrica, estación, tipo de gráfica, unidades y color de cada serie. |
-| `MapView.vue` | Capa meteorológica y rango de colores de temperatura o viento. |
+| `MapView.vue` | Capa meteorológica, intervalo horario de temperatura y rango de colores de temperatura o viento. |
 | `SettingsView.vue` | Unidades, notificaciones, rol solicitado, motivo y contraseñas. |
 | `AdminMonitorView.vue` | Filtro de estado. |
 | `AdminAlertsView.vue` | Filtro de alertas y umbrales de aviso/críticos. |
@@ -67,6 +67,39 @@ valores de controles, `localStorage`, configuración global y respuestas HTTP se
 deben considerar manipulables. No guardar secretos en variables `VITE_*` ni
 en el bundle del navegador. La API debe validar entradas y permisos de forma
 independiente.
+
+La interfaz muestra estados de servicio y mensajes de error generales, sin
+detalles internos de rutas o almacenamiento. Los mensajes de validación
+reconocidos se conservan; otros detalles no se muestran. Las direcciones de
+las peticiones siguen siendo visibles en el navegador: ocultarlas en la página
+no sustituye la autorización ni las medidas de seguridad de la API.
+
+En el mapa, la línea de tiempo de temperatura divide las últimas 24 horas
+anteriores a la actualización en 24 intervalos consecutivos de una hora,
+mostrados en la zona horaria del navegador. Cada mapa interpola el promedio
+de temperatura de cada estación durante el intervalo elegido; los intervalos
+sin datos no muestran capa de temperatura. La escala automática utiliza los
+promedios de todo el periodo para facilitar la comparación entre intervalos.
+El botón «Actualizar» consulta una nueva ventana de 24 horas. La capa de viento
+continúa mostrando la última lectura disponible del día UTC actual.
+
+## Registro e inicio de sesión
+
+El registro solicita nombre, apellidos, nombre de usuario, correo electrónico
+y contraseña. El usuario y el correo se envían como campos separados; el
+usuario no puede contener espacios ni `@`. El correo se envía en minúsculas.
+La API rechaza nombres de usuario o correos ya registrados y la interfaz
+presenta el mensaje recibido. Después del registro se inicia sesión con el
+nombre de usuario.
+
+Para entrar, el formulario acepta un usuario o un correo: los valores que
+contienen `@` se envían como `correo` y los demás como `username`. La API de
+prueba en el puerto 8001 admite ambos campos; la versión de producción en el
+puerto 8010 actualmente solo admite `username`.
+
+La unicidad de cuentas se garantiza en MongoDB mediante índices creados por
+la API, no mediante la validación del navegador. Consulte el README de la API
+para los requisitos de instalación y la resolución de duplicados existentes.
 
 ## Desarrollo
 

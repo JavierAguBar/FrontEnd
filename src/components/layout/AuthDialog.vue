@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { authDialogMode, closeAuthDialog, login, openAuthDialog, register } from '@/services/auth'
+import { userErrorMessage } from '@/services/api'
 
 // Entradas editables del formulario; la API debe validar credenciales y datos
 // aunque el navegador también aplique `required`, tipo de campo y longitud.
@@ -36,7 +37,7 @@ async function submit() {
   } catch (error) {
     errorMessage.value = error.status === 401
       ? 'Usuario/correo o contraseña incorrectos.'
-      : `No se pudo completar la operación: ${error.message}`
+      : `No se pudo completar la operación: ${userErrorMessage(error)}`
   } finally {
     submitting.value = false
   }

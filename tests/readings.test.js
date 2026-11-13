@@ -41,6 +41,7 @@ test('solicita y convierte lecturas crudas a las unidades base de la interfaz', 
   const readings = await api.getReadingsRange({
     startDate: '2026-11-11', endDate: '2026-11-11', stationIds: [1, 2],
   })
+
   assert.equal(requestedUrl.pathname, '/api/consulta_crudos/busqueda')
   assert.equal(requestedUrl.searchParams.get('estaciones'), '1,2')
   assert.ok(requestedUrl.searchParams.get('columnas').split(',').includes('tempf'))
@@ -57,4 +58,14 @@ test('solicita y convierte lecturas crudas a las unidades base de la interfaz', 
   assert.equal(readings[0].humidityin, null)
   assert.equal(readings[1].tempf, 25)
   assert.equal(readings[1].windspeedmph, 4.4704)
+})
+
+test('oculta detalles internos y conserva mensajes esperados para el usuario', () => {
+  const internal = new api.ApiError('Error de MongoDB en /api/datos', { status: 500 })
+  const unexpected = new api.ApiError('No existe /api/privado', { status: 404 })
+  const duplicate = new api.ApiError('El correo electrónico ya está registrado', { status: 400 })
+  assert.equal(api.userErrorMessage(internal), 'Inténtalo de nuevo más tarde.')
+  assert.equal(api.userErrorMessage(unexpected), 'Inténtalo de nuevo más tarde.')
+  assert.equal(api.userErrorMessage(duplicate), 'El correo electrónico ya está registrado')
+  assert.equal(api.userErrorMessage(new Error('Error al cargar https://servidor/ruta')), 'Inténtalo de nuevo más tarde.')
 })

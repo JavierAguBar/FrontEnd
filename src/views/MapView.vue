@@ -1,15 +1,18 @@
 <script setup>
-import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { getReadingsRange, getStations } from '@/services/api'
+import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { parseScaleBounds } from '@/services/mapScale'
+import { buildTemperatureTimeline, timelineQueryDates } from '@/services/mapTimeline'
 import { loadExternalScript } from '@/utils/externalScript'
 
 const route = useRoute()
 const mapElement = ref(null)
 const stations = ref([])
 const temperatureByStation = ref(new Map())
-const averageTemperatureByStation = ref(new Map())
+const temperatureTimeline = ref([])
+const selectedHour = ref(23)
+const selectedFrame = computed(() => temperatureTimeline.value[selectedHour.value])
 const windByStation = ref(new Map())
 const temperatureRange = ref({ minimum: null, maximum: null })
 const dailyReadingCount = ref(0)
@@ -34,6 +37,7 @@ const scaleInputs = reactive({
   wind: { minimum: 0, maximum: MAX_WIND_SPEED },
 })
 const scaleError = ref('')
+let temperatureScaleInitialized = false
 const TEMPERATURE_RASTER_SIZE = 256
 const TEMPERATURE_GRADIENT = [
   { value: 0, color: [41, 16, 74] },
@@ -46,7 +50,6 @@ const TEMPERATURE_GRADIENT = [
   { value: 0.875, color: [247, 165, 56] },
   { value: 1, color: [163, 19, 53] },
 ]
-const readingsDate = new Date().toISOString().slice(0, 10)
 
 function isChetumalStation(station) {
   return typeof station.city === 'string' && station.city.trim().toLocaleLowerCase('es-MX') === TARGET_CITY
@@ -66,7 +69,7 @@ function temperatureFor(stationId) {
 }
 
 function averageTemperatureFor(stationId) {
-  return averageTemperatureByStation.value.get(Number(stationId))
+  return selectedFrame.value?.temperatures.get(Number(stationId))
 }
 
 function windFor(stationId) {
@@ -74,6 +77,10 @@ function windFor(stationId) {
 }
 
 function formatTemperature(stationId) {
+  if (activeWeatherLayer.value === 'temperature') {
+    const temperature = averageTemperatureFor(stationId)
+    return Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : 'Sin lectura'
+  }
   const temperature = temperatureFor(stationId)?.tempf
   return Number.isFinite(temperature) ? `${temperature.toFixed(1)} °C` : 'Sin lectura'
 }
@@ -90,12 +97,14 @@ function stationPopup(station, position) {
   const city = document.createElement('div')
   city.textContent = station.city || 'Sin ciudad'
   const temperature = document.createElement('div')
-  temperature.textContent = `Temperatura: ${formatTemperature(station.id_station)}`
+  temperature.textContent = `${activeWeatherLayer.value === 'temperature' ? 'Temperatura media del intervalo' : 'Temperatura'}: ${formatTemperature(station.id_station)}`
   const wind = document.createElement('div')
   wind.textContent = `Viento: ${formatWindSpeed(station.id_station)}`
   const date = document.createElement('small')
   const reading = temperatureFor(station.id_station) || windFor(station.id_station)
-  date.textContent = reading
+  date.textContent = activeWeatherLayer.value === 'temperature' && selectedFrame.value
+    ? `Temperatura: ${formatFrame(selectedFrame.value)} · Viento: última lectura del día UTC`
+    : reading
     ? reading.date.toLocaleString('es-MX')
     : `${position[0].toFixed(4)}°, ${position[1].toFixed(4)}°`
   popup.append(name, city, temperature, wind, date)
@@ -301,57 +310,58 @@ function renderWeatherLayers() {
 }
 
 async function loadWeatherReadings() {
+  if (!stations.value.length) return
+  readingsLoading.value = true
+  readingsError.value = ''
   try {
-    if (!stations.value.length) return
+    const now = new Date()
+    const { startDate, endDate } = timelineQueryDates(now)
+    const stationIds = stations.value.map(station => Number(station.id_station))
     const readings = await getReadingsRange({
-      startDate: readingsDate,
-      endDate: readingsDate,
-      stationIds: stations.value.map(station => Number(station.id_station)),
+      startDate,
+      endDate,
+      stationIds,
     })
 
     readings.sort((left, right) => right.date - left.date)
-    dailyReadingCount.value = readings.length
-    const chetumalStationIds = new Set(stations.value.map(station => Number(station.id_station)))
+    const todayReadings = readings.filter(reading => reading.date.toISOString().slice(0, 10) === endDate)
+    dailyReadingCount.value = todayReadings.length
+    const chetumalStationIds = new Set(stationIds)
     const latestTemperature = new Map()
     const latestWind = new Map()
-    const temperatureTotals = new Map()
-    let minimumTemperature = Infinity
-    let maximumTemperature = -Infinity
-    for (const reading of readings) {
+    for (const reading of todayReadings) {
       if (!chetumalStationIds.has(reading.id_station)) continue
       if (!latestTemperature.has(reading.id_station) && Number.isFinite(reading.tempf)) {
         latestTemperature.set(reading.id_station, reading)
-      }
-      if (Number.isFinite(reading.tempf)) {
-        minimumTemperature = Math.min(minimumTemperature, reading.tempf)
-        maximumTemperature = Math.max(maximumTemperature, reading.tempf)
-        const total = temperatureTotals.get(reading.id_station) || { sum: 0, count: 0 }
-        total.sum += reading.tempf
-        total.count += 1
-        temperatureTotals.set(reading.id_station, total)
       }
       if (!latestWind.has(reading.id_station) && Number.isFinite(reading.windspeedmph) && reading.windspeedmph >= 0) {
         latestWind.set(reading.id_station, reading)
       }
     }
     temperatureByStation.value = latestTemperature
-    averageTemperatureByStation.value = new Map(
-      [...temperatureTotals].map(([stationId, total]) => [stationId, total.sum / total.count]),
-    )
+    temperatureTimeline.value = buildTemperatureTimeline(readings, stationIds, now)
     windByStation.value = latestWind
+    let minimumTemperature = Infinity
+    let maximumTemperature = -Infinity
+    for (const frame of temperatureTimeline.value) {
+      for (const temperature of frame.temperatures.values()) {
+        minimumTemperature = Math.min(minimumTemperature, temperature)
+        maximumTemperature = Math.max(maximumTemperature, temperature)
+      }
+    }
     temperatureRange.value = Number.isFinite(minimumTemperature)
       ? { minimum: Math.floor(minimumTemperature * 100) / 100, maximum: Math.ceil(maximumTemperature * 100) / 100 }
       : { minimum: null, maximum: null }
-    resetScale('temperature', false)
-    for (const [stationId, marker] of markers) {
-      const station = stations.value.find(item => Number(item.id_station) === stationId)
-      if (station) marker.setPopupContent(stationPopup(station, [Number(station.latitude), Number(station.longitude)]))
+    if (!temperatureScaleInitialized && minimumTemperature !== Infinity) {
+      resetScale('temperature', false)
+      temperatureScaleInitialized = true
     }
+    updateStationPopups()
     renderWeatherLayers()
   } catch (error) {
     readingsError.value = error.status === 404
-      ? 'No hay lecturas meteorológicas disponibles para hoy.'
-      : `No se pudieron cargar las lecturas meteorológicas: ${error.message}`
+      ? 'No hay lecturas meteorológicas disponibles para este periodo.'
+      : `No se pudieron cargar las lecturas meteorológicas: ${userErrorMessage(error)}`
     console.error('No se pudieron cargar las capas meteorológicas', error)
   } finally {
     readingsLoading.value = false
@@ -362,6 +372,7 @@ async function setWeatherLayer(layer) {
   activeWeatherLayer.value = layer
   layerError.value = ''
   scaleError.value = ''
+  updateStationPopups()
   renderWeatherLayers()
   if (layer !== 'wind') return
   try {
@@ -370,11 +381,31 @@ async function setWeatherLayer(layer) {
   } catch (error) {
     if (activeWeatherLayer.value === 'wind') {
       activeWeatherLayer.value = 'none'
-      layerError.value = `No se pudo cargar la capa de viento: ${error.message}`
+      layerError.value = `No se pudo cargar la capa de viento: ${userErrorMessage(error)}`
       console.error('No se pudo cargar la capa de viento', error)
     }
   }
 }
+
+function formatFrame(frame) {
+  const format = date => date.toLocaleString('es-MX', {
+    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+  })
+  return `${format(frame.start)} – ${format(frame.end)}`
+}
+
+function updateStationPopups() {
+  for (const [stationId, marker] of markers) {
+    const station = stations.value.find(item => Number(item.id_station) === stationId)
+    if (station) marker.setPopupContent(stationPopup(station, [Number(station.latitude), Number(station.longitude)]))
+  }
+}
+
+watch(selectedHour, () => {
+  if (activeWeatherLayer.value !== 'temperature') return
+  updateStationPopups()
+  renderWeatherLayers()
+})
 
 function resetScale(layer, redraw = true) {
   const range = layer === 'temperature'
@@ -419,7 +450,7 @@ onMounted(async () => {
     createMap()
     await loadWeatherReadings()
   } catch (error) {
-    mapError.value = `No se pudo cargar el mapa: ${error.message}`
+    mapError.value = `No se pudo cargar el mapa: ${userErrorMessage(error)}`
     console.error('No se pudo inicializar el mapa', error)
   } finally {
     loading.value = false
@@ -489,15 +520,30 @@ onUnmounted(() => {
         <p class="map-sidebar-note">Los valores fuera del rango usan los colores de los extremos.</p>
       </section>
 
+      <section v-if="activeWeatherLayer === 'temperature'" class="map-control-section map-timeline">
+        <h2>Línea de tiempo</h2>
+        <p class="map-sidebar-note">Últimas 24 horas · promedio por estación · hora local</p>
+        <label for="temperature-hour">Intervalo seleccionado</label>
+        <output v-if="selectedFrame" for="temperature-hour" aria-live="polite">{{ formatFrame(selectedFrame) }}</output>
+        <input id="temperature-hour" v-model.number="selectedHour" type="range" min="0" max="23" step="1"
+          :disabled="readingsLoading || !selectedFrame" :aria-valuetext="selectedFrame ? formatFrame(selectedFrame) : 'Sin datos'" />
+        <div class="map-timeline-actions">
+          <button class="button" type="button" :disabled="readingsLoading || selectedHour === 0" @click="selectedHour--">← Anterior</button>
+          <button class="button" type="button" :disabled="readingsLoading || selectedHour === 23" @click="selectedHour++">Siguiente →</button>
+          <button class="button" type="button" :disabled="readingsLoading || !stations.length" @click="loadWeatherReadings">Actualizar</button>
+        </div>
+        <p v-if="!readingsLoading && selectedFrame && !selectedFrame.temperatures.size" class="map-sidebar-note" role="status">No hay temperaturas para este intervalo.</p>
+      </section>
+
       <section class="map-control-section">
         <h2>Datos registrados</h2>
         <p class="map-sidebar-note">
-          {{ readingsLoading ? 'Cargando lecturas...' : readingsError || `Datos de Resultados · ${readingsDate}` }}
+          {{ readingsLoading ? 'Cargando lecturas...' : readingsError || (activeWeatherLayer === 'temperature' ? 'Temperatura media del intervalo seleccionado.' : 'Últimas lecturas del día UTC.') }}
         </p>
         <dl class="map-data-summary">
           <div><dt>Estaciones</dt><dd>{{ stations.length }}</dd></div>
-          <div><dt>Con temperatura</dt><dd>{{ averageTemperatureByStation.size }}</dd></div>
-          <div><dt>Lecturas del día</dt><dd>{{ dailyReadingCount.toLocaleString('es-MX') }}</dd></div>
+          <div><dt>Con temperatura</dt><dd>{{ activeWeatherLayer === 'temperature' ? (selectedFrame?.temperatures.size || 0) : temperatureByStation.size }}</dd></div>
+          <div><dt>{{ activeWeatherLayer === 'temperature' ? 'Lecturas del intervalo' : 'Lecturas del día UTC' }}</dt><dd>{{ (activeWeatherLayer === 'temperature' ? (selectedFrame?.readingCount || 0) : dailyReadingCount).toLocaleString('es-MX') }}</dd></div>
         </dl>
         <div v-if="activeWeatherLayer === 'temperature'" class="map-heat-legend">
           <h3>Escala de temperatura (°C)</h3>
@@ -537,5 +583,5 @@ onUnmounted(() => {
       </section>
     </aside>
   </main>
-  <footer class="site-footer"><span>Chetuweather / Mapa</span><span>GET /api/Estaciones/estacion</span></footer>
+  <footer class="site-footer"><span>Chetuweather / Mapa</span></footer>
 </template>

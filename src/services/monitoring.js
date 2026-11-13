@@ -1,5 +1,5 @@
 import { reactive, computed, watch } from 'vue'
-import { getReadingsRange, getStations } from '@/services/api'
+import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { isAdmin } from '@/services/auth'
 
 const SETTINGS_KEY = 'monitor.settings'
@@ -172,7 +172,7 @@ export async function refreshMonitoring() {
     state.demo = false
   } catch (error) {
     // Sin API se muestran datos de demostración, claramente señalados en pantalla.
-    state.error = `No se pudo consultar la API: ${error.message}`
+    state.error = `No se pudo consultar el servicio: ${userErrorMessage(error)}`
     state.demo = true
     raw = demoStations()
   } finally {

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { apiGet, apiPost } from '@/services/api'
+import { apiGet, apiPost, userErrorMessage } from '@/services/api'
 import { ROLE_OPTIONS, session, userEmail, userRole } from '@/services/auth'
 import { QUANTITIES, selectedUnits } from '@/services/units'
 import { fetchPreferences, savePreferences } from '@/services/preferences'
@@ -36,7 +36,7 @@ async function submitPreferences() {
     await savePreferences({ units: { ...units }, notificaciones: notificaciones.value })
     setMessage(prefsMessage, 'Preferencias guardadas.')
   } catch (error) {
-    setMessage(prefsMessage, `No se pudieron guardar: ${error.message}`, true)
+    setMessage(prefsMessage, `No se pudieron guardar: ${userErrorMessage(error)}`, true)
   } finally {
     savingPrefs.value = false
   }
@@ -61,7 +61,7 @@ async function submitRoleRequest() {
     setMessage(roleMessage, 'Solicitud enviada. Un administrador la revisará.')
     await loadRequest()
   } catch (error) {
-    setMessage(roleMessage, error.message, true)
+    setMessage(roleMessage, userErrorMessage(error), true)
   } finally {
     sendingRole.value = false
   }
@@ -79,7 +79,7 @@ async function submitPassword() {
     Object.assign(passwords, { actual: '', nueva: '', repetir: '' })
     setMessage(passwordMessage, 'Contraseña actualizada.')
   } catch (error) {
-    setMessage(passwordMessage, error.message, true)
+    setMessage(passwordMessage, userErrorMessage(error), true)
   } finally {
     savingPassword.value = false
   }

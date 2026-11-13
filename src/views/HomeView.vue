@@ -24,7 +24,7 @@ function cycleMetric(dir) {
 }
 const stationName = ref('Cargando...')
 const readingDate = ref('Cargando...')
-const summaryNote = ref('Consultando MongoDB')
+const summaryNote = ref('Consultando lecturas')
 
 // Correspondencia de 16 sectores, en el mismo orden usado al cuantizar grados
 // de brújula a pasos de 22,5°.
@@ -118,7 +118,7 @@ async function loadHomeSummary() {
     humidityNote.value = 'API sin conexión'
     stationName.value = 'Sin datos'
     readingDate.value = 'API desconectada'
-    summaryNote.value = 'No se pudo consultar MongoDB'
+    summaryNote.value = 'No se pudieron consultar las lecturas'
     windBars.value = Array.from({ length: 8 }, () => ({ height: '4%', title: '' }))
     temperatureBars.value = Array.from({ length: 8 }, () => ({ height: '4%', title: '' }))
   }
@@ -158,5 +158,5 @@ onMounted(loadHomeSummary)
       <div class="coordinate-note">{{ summaryNote }}</div>
     </section>
   </main>
-  <footer class="site-footer"><span>Viento Norte</span><span>Lectura más reciente desde MongoDB</span></footer>
+  <footer class="site-footer"><span>Viento Norte</span><span>Lectura más reciente</span></footer>
 </template>

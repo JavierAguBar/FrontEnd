@@ -1,4 +1,4 @@
-import { getStations } from '../src/services/api.js';
+import { getStations, userErrorMessage } from '../src/services/api.js';
 
 async function loadMapStations() {
   const source = await getStations();
@@ -16,7 +16,7 @@ function setMapConnectionStatus(connected) {
   const status = document.querySelector('.status-pill');
   if (status) {
     status.classList.toggle('is-offline', !connected);
-    status.innerHTML = `<i></i>${connected ? 'MongoDB conectado' : 'API sin conexión'}`;
+    status.innerHTML = `<i></i>${connected ? 'Servicio disponible' : 'Servicio no disponible'}`;
   }
   window.dispatchEvent(new CustomEvent('api-status', { detail: { connected } }));
 }
@@ -38,7 +38,7 @@ async function renderMap() {
     setMapConnectionStatus(false);
     const item = document.createElement('li');
     item.className = 'error';
-    item.textContent = error.message;
+    item.textContent = `No se pudieron cargar las estaciones: ${userErrorMessage(error)}`;
     document.querySelector('#map-station-list').replaceChildren(item);
     return () => {};
   }

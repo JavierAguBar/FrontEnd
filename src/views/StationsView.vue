@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { getStations } from '@/services/api'
+import { getStations, userErrorMessage } from '@/services/api'
 
 const stations = ref([])
 // Filtros editables en la interfaz; solo afectan el filtrado local del inventario.
@@ -37,7 +37,7 @@ onMounted(async () => {
     if (!Array.isArray(response)) throw new Error('La API devolvió un formato de estaciones inválido.')
     stations.value = response
   } catch (error) {
-    errorMessage.value = `No se pudieron cargar las estaciones: ${error.message}`
+    errorMessage.value = `No se pudieron cargar las estaciones: ${userErrorMessage(error)}`
   } finally {
     loading.value = false
   }
@@ -79,5 +79,5 @@ onMounted(async () => {
       </table>
     </div>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Inventario</span><span>GET /api/estaciones/estacion</span></footer>
+  <footer class="site-footer"><span>Viento Norte / Inventario</span></footer>
 </template>

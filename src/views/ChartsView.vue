@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { getReadingsRange, getStations } from '@/services/api'
+import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { loadExternalScript } from '@/utils/externalScript'
 import { isLoggedIn, openAuthDialog } from '@/services/auth'
 import { QUANTITIES, convert, selectedUnits, unitDecimals, unitLabel } from '@/services/units'
@@ -200,7 +200,7 @@ async function loadChartData() {
         chart = null
       }
     } else {
-      errorMessage.value = `No se pudieron cargar las lecturas: ${error.message}`
+      errorMessage.value = `No se pudieron cargar las lecturas: ${userErrorMessage(error)}`
     }
   } finally {
     loading.value = false
@@ -240,7 +240,7 @@ onMounted(async () => {
     stations.value = await getStations()
     await loadChartData()
   } catch (error) {
-    errorMessage.value = `No se pudo inicializar la gráfica: ${error.message}`
+    errorMessage.value = `No se pudo inicializar la gráfica: ${userErrorMessage(error)}`
   }
 })
 
@@ -320,5 +320,5 @@ onUnmounted(() => {
       </div>
     </section>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Gráficas</span><span>GET /api/estaciones/busqueda</span></footer>
+  <footer class="site-footer"><span>Viento Norte / Gráficas</span></footer>
 </template>

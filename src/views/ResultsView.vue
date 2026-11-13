@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { getReadingsRange, getStations } from '@/services/api'
+import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { isLoggedIn, openAuthDialog } from '@/services/auth'
 import { QUANTITIES, convert, selectedUnits, unitDecimals, unitLabel } from '@/services/units'
 
@@ -248,7 +248,7 @@ async function loadReadings() {
       readings.value = []
       loaded.value = true
     } else {
-      errorMessage.value = `No se pudieron cargar las lecturas: ${error.message}`
+      errorMessage.value = `No se pudieron cargar las lecturas: ${userErrorMessage(error)}`
       loaded.value = true
     }
   } finally {
@@ -270,7 +270,7 @@ onMounted(() => {
   getStations()
     .then(data => { stations.value = data })
     .catch(error => {
-      if (!errorMessage.value) errorMessage.value = `No se pudieron cargar las estaciones: ${error.message}`
+      if (!errorMessage.value) errorMessage.value = `No se pudieron cargar las estaciones: ${userErrorMessage(error)}`
     })
   loadReadings()
 })
@@ -293,7 +293,7 @@ onMounted(() => {
         <div><p class="section-kicker">02 / OBSERVACIONES</p><h1>Resultados</h1></div>
       </div>
       <div class="heading-controls">
-        <p>Lecturas meteorológicas consultadas desde las rutas disponibles de la API.</p>
+        <p>Consulta las lecturas meteorológicas por estación y periodo.</p>
       </div>
     </div>
 
@@ -378,7 +378,6 @@ onMounted(() => {
         <div class="metric-strip result-metrics">
           <div class="metric"><label>Lecturas encontradas</label><strong>{{ filteredReadings.length.toLocaleString('es-MX') }}</strong></div>
           <div class="metric"><label>Velocidad promedio</label><strong>{{ formatColumn('wind', averageSpeed) }}</strong></div>
-          <div class="metric"><label>Origen</label><strong>MongoDB</strong></div>
         </div>
         <div class="extremes-strip">
           <div><span>Velocidad mínima</span><strong>{{ formatColumn('wind', minimumSpeed) }}</strong></div>
@@ -458,5 +457,5 @@ onMounted(() => {
       </section>
     </div>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Resultados</span><span>GET /api/estaciones/busqueda</span></footer>
+  <footer class="site-footer"><span>Viento Norte / Resultados</span></footer>
 </template>

@@ -4,7 +4,7 @@ function setConnectionStatus(connected) {
   const status = document.querySelector('.status-pill');
   if (status) {
     status.classList.toggle('is-offline', !connected);
-    status.innerHTML = `<i></i>${connected ? 'MongoDB conectado' : 'API sin conexión'}`;
+    status.innerHTML = `<i></i>${connected ? 'Servicio disponible' : 'Servicio no disponible'}`;
   }
   window.dispatchEvent(new CustomEvent('api-status', { detail: { connected } }));
 }
@@ -655,7 +655,7 @@ async function loadHomeSummary() {
     document.querySelector('.wind-direction').textContent = 'API sin conexión';
     document.querySelector('.visual-footer').children[0].textContent = 'Sin datos';
     document.querySelector('.visual-footer').children[1].textContent = 'API desconectada';
-    document.querySelector('.coordinate-note').textContent = 'No se pudo consultar MongoDB';
+    document.querySelector('.coordinate-note').textContent = 'No se pudieron consultar las lecturas';
   }
 }
 
