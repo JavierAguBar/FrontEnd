@@ -3,6 +3,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { isLoggedIn, openAuthDialog } from '@/services/auth'
 import { QUANTITIES, convert, selectedUnits, unitDecimals, unitLabel } from '@/services/units'
+import { confirmLongQuery, inclusiveDayCount, numericExtremes } from '@/services/queryRange'
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
 
 const PAGE_SIZE = 50
 const today = new Date().toISOString().slice(0, 10)
@@ -167,8 +169,9 @@ const speedValues = computed(() => filteredReadings.value
 const averageSpeed = computed(() => speedValues.value.length
   ? speedValues.value.reduce((sum, speed) => sum + speed, 0) / speedValues.value.length
   : null)
-const minimumSpeed = computed(() => speedValues.value.length ? Math.min(...speedValues.value) : null)
-const maximumSpeed = computed(() => speedValues.value.length ? Math.max(...speedValues.value) : null)
+const speedExtremes = computed(() => numericExtremes(speedValues.value))
+const minimumSpeed = computed(() => speedExtremes.value.minimum)
+const maximumSpeed = computed(() => speedExtremes.value.maximum)
 
 function stationName(id) {
   return stationNames.value.get(id) || `Estación ${id}`
@@ -217,24 +220,23 @@ function exportCsv() {
 /** Valida el rango, consulta la API y reinicia la página de resultados. */
 async function loadReadings() {
   errorMessage.value = ''
-  page.value = 1
 
   if (!startDate.value || !endDate.value) {
     errorMessage.value = 'Selecciona ambas fechas para consultar las lecturas.'
     return
   }
-  const dayCount = Math.floor(
-    (new Date(`${endDate.value}T00:00:00Z`) - new Date(`${startDate.value}T00:00:00Z`)) / 86400000,
-  ) + 1
-  if (dayCount < 1) {
-    errorMessage.value = 'La fecha inicial no puede ser posterior a la fecha final.'
+  const dayCount = inclusiveDayCount(startDate.value, endDate.value)
+  if (dayCount == null) {
+    errorMessage.value = 'Selecciona un rango de fechas válido.'
     return
   }
-  if (dayCount > 31) {
-    errorMessage.value = 'El rango máximo de consulta es de 31 días.'
+  if (!isLoggedIn.value && dayCount > 31) {
+    errorMessage.value = 'Sin iniciar sesión puedes consultar hasta 31 días por consulta.'
     return
   }
+  if (!confirmLongQuery(dayCount, message => window.confirm(message))) return
 
+  page.value = 1
   loading.value = true
   try {
     readings.value = await getReadingsRange({
@@ -307,12 +309,12 @@ onMounted(() => {
           </div>
 
           <form class="sidebar-form" @submit.prevent="loadReadings">
-            <div class="form-group">
+            <div class="form-group filter-date">
               <label for="filter-start">Desde</label>
               <input id="filter-start" v-model="startDate" type="date" :max="endDate || today" />
             </div>
 
-            <div class="form-group">
+            <div class="form-group filter-date">
               <label for="filter-end">Hasta</label>
               <input id="filter-end" v-model="endDate" type="date" :min="startDate" :max="today" />
             </div>
@@ -406,11 +408,16 @@ onMounted(() => {
                 :key="column.key"
                 :class="{ 'is-sortable': column.sortField }"
                 :aria-sort="column.sortField && sortIndicator(column) ? (sortIndicator(column) === '▼' ? 'descending' : 'ascending') : undefined"
-                @click="sortBy(column)"
-              >{{ columnLabel(column) }} <span class="sort-indicator">{{ sortIndicator(column) }}</span></th>
+                scope="col"
+              >
+                <button v-if="column.sortField" class="table-sort-button" type="button" :aria-label="`Ordenar por ${columnLabel(column)}`" @click="sortBy(column)">
+                  {{ columnLabel(column) }} <span class="sort-indicator" aria-hidden="true">{{ sortIndicator(column) || '↕' }}</span>
+                </button>
+                <template v-else>{{ columnLabel(column) }}</template>
+              </th>
             </tr></thead>
             <tbody>
-              <tr v-if="loading"><td :colspan="columnCount" class="loading">Consultando lecturas...</td></tr>
+              <tr v-if="loading"><td :colspan="columnCount" class="loading"><LoadingIndicator message="Consultando lecturas..." /></td></tr>
               <template v-else-if="viewMode === 'grouped' && groupedRows.length">
                 <template v-for="row in groupedRows" :key="row.key">
                   <tr v-if="row.type !== 'reading'" :class="row.type === 'day' ? 'result-group-row' : 'result-hour-row'">

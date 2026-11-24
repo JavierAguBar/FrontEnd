@@ -1,9 +1,11 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
+import { apiPost, getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { parseScaleBounds } from '@/services/mapScale'
 import { buildTemperatureTimeline, timelineQueryDates } from '@/services/mapTimeline'
+import { interpolateWind, windSamples } from '@/services/windField'
+import { advanceWindParticle, drawWindSymbols, windSymbolSeeds } from '@/services/windSymbols'
 import { loadExternalScript } from '@/utils/externalScript'
 
 const route = useRoute()
@@ -20,11 +22,22 @@ const loading = ref(true)
 const readingsLoading = ref(true)
 const mapError = ref('')
 const readingsError = ref('')
-const layerError = ref('')
+const temperatureFieldError = ref('')
+const temperatureFieldLoading = ref(false)
 const activeWeatherLayer = ref('none')
+const windRepresentation = ref('arrows')
+const animateWindSymbols = ref(false)
+const reducedMotion = ref(false)
+const timelinePlaying = ref(false)
 let leafletMap = null
 let temperatureFieldLayer = null
-let windHeatLayer = null
+let windFieldLayer = null
+let windDirectionCanvas = null
+let particleFrame = null
+let motionPreference = null
+let timelineTimer = null
+let temperatureRenderId = 0
+const temperatureGridCache = new Map()
 const markers = new Map()
 const TARGET_CITY = 'chetumal'
 const MAX_WIND_SPEED = 10
@@ -38,7 +51,8 @@ const scaleInputs = reactive({
 })
 const scaleError = ref('')
 let temperatureScaleInitialized = false
-const TEMPERATURE_RASTER_SIZE = 256
+const WIND_RASTER_SIZE = 640
+const TIMELINE_INTERVAL_MS = 2000
 const TEMPERATURE_GRADIENT = [
   { value: 0, color: [41, 16, 74] },
   { value: 0.125, color: [29, 61, 143] },
@@ -50,6 +64,20 @@ const TEMPERATURE_GRADIENT = [
   { value: 0.875, color: [247, 165, 56] },
   { value: 1, color: [163, 19, 53] },
 ]
+const WIND_GRADIENT = [
+  { value: 0, color: [117, 201, 232] },
+  { value: 0.33, color: [87, 167, 115] },
+  { value: 0.66, color: [243, 193, 78] },
+  { value: 1, color: [208, 74, 53] },
+]
+const windObservationSamples = computed(() => windSamples(stations.value, selectedFrame.value?.winds || new Map()))
+const windRepresentationNotes = {
+  arrows: 'Las flechas apuntan hacia donde sopla el viento.',
+  barbs: 'Las barbas apuntan de donde viene el viento: media pluma = 5 nudos, pluma = 10 nudos y banderín = 50 nudos.',
+  lines: 'Las líneas muestran la trayectoria estimada; la punta indica hacia dónde sopla.',
+  particles: 'Las partículas muestran hacia dónde sopla; su velocidad visual es ilustrativa.',
+  none: 'Solo se muestran los colores de velocidad.',
+}
 
 function isChetumalStation(station) {
   return typeof station.city === 'string' && station.city.trim().toLocaleLowerCase('es-MX') === TARGET_CITY
@@ -73,7 +101,8 @@ function averageTemperatureFor(stationId) {
 }
 
 function windFor(stationId) {
-  return windByStation.value.get(Number(stationId))
+  const readings = activeWeatherLayer.value === 'wind' ? selectedFrame.value?.winds : windByStation.value
+  return readings?.get(Number(stationId))
 }
 
 function formatTemperature(stationId) {
@@ -97,17 +126,26 @@ function stationPopup(station, position) {
   const city = document.createElement('div')
   city.textContent = station.city || 'Sin ciudad'
   const temperature = document.createElement('div')
-  temperature.textContent = `${activeWeatherLayer.value === 'temperature' ? 'Temperatura media del intervalo' : 'Temperatura'}: ${formatTemperature(station.id_station)}`
+  temperature.textContent = `${activeWeatherLayer.value === 'temperature' ? 'Temperatura interpolada' : 'Temperatura'}: ${formatTemperature(station.id_station)}`
   const wind = document.createElement('div')
-  wind.textContent = `Viento: ${formatWindSpeed(station.id_station)}`
+  wind.textContent = `${activeWeatherLayer.value === 'wind' ? 'Viento medio del intervalo' : 'Viento'}: ${formatWindSpeed(station.id_station)}`
+  const windReading = windFor(station.id_station)
+  const direction = document.createElement('div')
+  direction.textContent = Number.isFinite(windReading?.winddir) && windReading.winddir >= 0 && windReading.winddir <= 360
+    ? `Dirección de procedencia${activeWeatherLayer.value === 'wind' ? ' media' : ''}: ${Math.round(windReading.winddir) % 360}°`
+    : 'Dirección de procedencia: Sin lectura'
+  const windDate = document.createElement('small')
+  windDate.textContent = activeWeatherLayer.value === 'wind' && selectedFrame.value
+    ? `Viento: ${formatFrame(selectedFrame.value)}`
+    : windReading ? `Viento: ${windReading.date.toLocaleString('es-MX')}` : ''
   const date = document.createElement('small')
-  const reading = temperatureFor(station.id_station) || windFor(station.id_station)
+  const reading = temperatureFor(station.id_station)
   date.textContent = activeWeatherLayer.value === 'temperature' && selectedFrame.value
-    ? `Temperatura: ${formatFrame(selectedFrame.value)} · Viento: última lectura del día UTC`
+    ? `Temperatura: ${formatFrame(selectedFrame.value)}`
     : reading
-    ? reading.date.toLocaleString('es-MX')
+    ? `Temperatura: ${reading.date.toLocaleString('es-MX')}`
     : `${position[0].toFixed(4)}°, ${position[1].toFixed(4)}°`
-  popup.append(name, city, temperature, wind, date)
+  popup.append(name, city, temperature, wind, direction, windDate, document.createElement('br'), date)
   return popup
 }
 
@@ -147,170 +185,247 @@ function createMap() {
     leafletMap.setMinZoom(leafletMap.getZoom())
   }
   leafletMap.on('moveend', renderWeatherLayers)
+  leafletMap.on('movestart', stopWindDirection)
 }
 
-function temperatureColor(value) {
-  const upperIndex = TEMPERATURE_GRADIENT.findIndex(stop => stop.value >= value)
-  const upper = TEMPERATURE_GRADIENT[upperIndex === -1 ? TEMPERATURE_GRADIENT.length - 1 : upperIndex]
-  const lower = TEMPERATURE_GRADIENT[Math.max(upperIndex - 1, 0)]
+function gradientColor(value, gradient) {
+  const upperIndex = gradient.findIndex(stop => stop.value >= value)
+  const upper = gradient[upperIndex === -1 ? gradient.length - 1 : upperIndex]
+  const lower = gradient[Math.max(upperIndex - 1, 0)]
   const ratio = upper.value === lower.value ? 0 : (value - lower.value) / (upper.value - lower.value)
   return lower.color.map((channel, index) =>
     Math.round(channel + (upper.color[index] - channel) * ratio),
   )
 }
 
-function renderTemperatureField() {
+async function renderTemperatureField(renderId) {
   const { minimum, maximum } = scaleRanges.temperature
-  if (!leafletMap || minimum == null || maximum == null) return
-
-  const bounds = leafletMap.getBounds()
-  const north = bounds.getNorth()
-  const south = bounds.getSouth()
-  const west = bounds.getWest()
-  const east = bounds.getEast()
-  const canvas = document.createElement('canvas')
-  canvas.width = TEMPERATURE_RASTER_SIZE
-  canvas.height = TEMPERATURE_RASTER_SIZE
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('No se pudo crear la capa de temperatura.')
-
-  const image = context.createImageData(canvas.width, canvas.height)
+  const frame = selectedFrame.value
+  if (!leafletMap || minimum == null || maximum == null || !frame) return
   const validStations = stations.value.flatMap(station => {
-    const value = averageTemperatureFor(station.id_station)
+    const value = frame.temperatures.get(Number(station.id_station))
     if (!Number.isFinite(value)) return []
     return [{
       latitude: Number(station.latitude),
       longitude: Number(station.longitude),
-      value,
+      temperature: value,
     }]
   })
-
-  for (let y = 0; y < canvas.height; y += 1) {
-    const latitude = north - (y / (canvas.height - 1)) * (north - south)
-    for (let x = 0; x < canvas.width; x += 1) {
-      const longitude = west + (x / (canvas.width - 1)) * (east - west)
-      let totalWeight = 0
-      let weightedTemperature = 0
-      let stationValue = null
-
-      for (const station of validStations) {
-        const latitudeDistanceKm = (station.latitude - latitude) * 111.32
-        const longitudeDistanceKm = (station.longitude - longitude) * 111.32 * Math.cos(latitude * Math.PI / 180)
-        const distanceSquared = latitudeDistanceKm ** 2 + longitudeDistanceKm ** 2
-        if (distanceSquared < 0.000001) {
-          stationValue = station.value
-          break
-        }
-
-        const weight = 1 / distanceSquared
-        totalWeight += weight
-        weightedTemperature += station.value * weight
+  if (validStations.length < 3) {
+    temperatureFieldError.value = 'Se necesitan al menos tres estaciones con temperatura interpolada para mostrar el mapa.'
+    return
+  }
+  temperatureFieldLoading.value = true
+  try {
+    // Compartir la petición evita recalcular al mover el mapa o cambiar la escala.
+    let request = temperatureGridCache.get(frame)
+    if (!request) {
+      request = apiPost('/heatmap/temperatura/grid', { stations: validStations })
+      temperatureGridCache.set(frame, request)
+    }
+    let grid
+    try {
+      grid = await request
+    } catch (error) {
+      if (temperatureGridCache.get(frame) === request) temperatureGridCache.delete(frame)
+      throw error
+    }
+    // Una respuesta de otra hora o capa no debe sustituir la selección actual.
+    if (renderId !== temperatureRenderId || !leafletMap) return
+    const { lon, lat, values } = grid
+    if (!Array.isArray(lon) || !Array.isArray(lat) || lon.length < 2 || lat.length < 2
+      || !Array.isArray(values) || values.length !== lat.length
+      || !lon.every(Number.isFinite) || !lat.every(Number.isFinite)
+      || !values.every(row => Array.isArray(row) && row.length === lon.length && row.every(Number.isFinite))) {
+      throw new Error('La cuadrícula de temperatura no tiene un formato válido.')
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = lon.length
+    canvas.height = lat.length
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('No se pudo crear la capa de temperatura.')
+    const image = context.createImageData(canvas.width, canvas.height)
+    for (let y = 0; y < canvas.height; y += 1) {
+      for (let x = 0; x < canvas.width; x += 1) {
+        // La malla de la API crece de sur a norte; el canvas de arriba abajo.
+        const temperature = values[canvas.height - 1 - y][x]
+        const normalized = maximum === minimum ? 0.5 : (temperature - minimum) / (maximum - minimum)
+        const color = gradientColor(Math.min(Math.max(normalized, 0), 1), TEMPERATURE_GRADIENT)
+        const index = (y * canvas.width + x) * 4
+        image.data.set([...color, 210], index)
       }
+    }
+    context.putImageData(image, 0, 0)
+    const bounds = [[lat[0], lon[0]], [lat.at(-1), lon.at(-1)]]
+    temperatureFieldLayer = window.L.imageOverlay(canvas.toDataURL(), bounds, { opacity: 0.9, interactive: false }).addTo(leafletMap)
+    for (const marker of markers.values()) marker.bringToFront()
+  } catch (error) {
+    if (renderId !== temperatureRenderId) return
+    temperatureFieldError.value = `No se pudo generar el mapa de temperatura. ${userErrorMessage(error)}`
+    console.error('Error al interpolar la temperatura', error)
+  } finally {
+    if (renderId === temperatureRenderId) temperatureFieldLoading.value = false
+  }
+}
 
-      const temperature = stationValue ?? (totalWeight ? weightedTemperature / totalWeight : null)
-      if (temperature == null) continue
-
-      const normalized = maximum === minimum ? 0.5 : (temperature - minimum) / (maximum - minimum)
-      const color = temperatureColor(Math.min(Math.max(normalized, 0), 1))
-      const pixelIndex = (y * canvas.width + x) * 4
-      image.data[pixelIndex] = color[0]
-      image.data[pixelIndex + 1] = color[1]
-      image.data[pixelIndex + 2] = color[2]
-      image.data[pixelIndex + 3] = 210
+function renderWindField() {
+  const samples = windObservationSamples.value
+  if (!leafletMap || !samples.length) return
+  const bounds = leafletMap.getBounds()
+  const size = leafletMap.getSize()
+  if (!size.x || !size.y) return
+  const canvas = document.createElement('canvas')
+  const resolution = WIND_RASTER_SIZE / Math.max(size.x, size.y)
+  canvas.width = Math.max(1, Math.round(size.x * resolution))
+  canvas.height = Math.max(1, Math.round(size.y * resolution))
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('No se pudo crear la capa de viento.')
+  const image = context.createImageData(canvas.width, canvas.height)
+  const { minimum, maximum } = scaleRanges.wind
+  const sampleAt = (x, y) => {
+    const position = leafletMap.containerPointToLatLng([x * size.x / canvas.width, y * size.y / canvas.height])
+    return interpolateWind(samples, position.lat, position.lng)
+  }
+  for (let y = 0; y < canvas.height; y += 1) {
+    for (let x = 0; x < canvas.width; x += 1) {
+      const wind = sampleAt(x, y)
+      const ratio = Math.min(Math.max((wind.speed - minimum) / (maximum - minimum), 0), 1)
+      const color = gradientColor(ratio, WIND_GRADIENT)
+      const index = (y * canvas.width + x) * 4
+      image.data[index] = color[0]
+      image.data[index + 1] = color[1]
+      image.data[index + 2] = color[2]
+      image.data[index + 3] = 155
     }
   }
-
   context.putImageData(image, 0, 0)
-  temperatureFieldLayer = window.L.imageOverlay(canvas.toDataURL(), bounds, {
-    opacity: 0.9,
+
+  windFieldLayer = window.L.imageOverlay(canvas.toDataURL(), bounds, {
+    opacity: 1,
     interactive: false,
   }).addTo(leafletMap)
+  if (windRepresentation.value === 'particles') startWindParticles(samples, size)
+  else if (['arrows', 'barbs', 'lines'].includes(windRepresentation.value)) {
+    renderWindDirection(samples, size, windRepresentation.value)
+  }
   for (const marker of markers.values()) marker.bringToFront()
 }
 
-function buildInterpolatedHeatPoints(valueAccessor, { valueMin, valueMax, gridSize = 18 }) {
-  if (!leafletMap || !stations.value.length) return []
+function stopWindDirection() {
+  if (particleFrame != null) cancelAnimationFrame(particleFrame)
+  particleFrame = null
+  windDirectionCanvas?.remove()
+  windDirectionCanvas = null
+}
 
-  const bounds = leafletMap.getBounds()
-  const north = bounds.getNorth()
-  const south = bounds.getSouth()
-  const west = bounds.getWest()
-  const east = bounds.getEast()
-  const latStep = (north - south) / gridSize
-  const lngStep = (east - west) / gridSize
-  const points = []
+function createWindDirectionCanvas(size) {
+  const canvas = document.createElement('canvas')
+  canvas.className = 'map-wind-direction'
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2)
+  canvas.width = Math.round(size.x * pixelRatio)
+  canvas.height = Math.round(size.y * pixelRatio)
+  canvas.style.width = `${size.x}px`
+  canvas.style.height = `${size.y}px`
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('No se pudo mostrar la dirección del viento.')
+  context.scale(pixelRatio, pixelRatio)
+  mapElement.value.append(canvas)
+  windDirectionCanvas = canvas
+  return context
+}
 
-  for (let lat = south; lat <= north; lat += latStep) {
-    for (let lng = west; lng <= east; lng += lngStep) {
-      let totalWeight = 0
-      let totalValue = 0
+function renderWindDirection(samples, size, mode) {
+  if (!samples.some(sample => sample.east != null && sample.north != null && Math.hypot(sample.east, sample.north) >= 0.05)) return
+  const context = createWindDirectionCanvas(size)
+  const sampleAt = (x, y) => {
+    const position = leafletMap.containerPointToLatLng([x, y])
+    return interpolateWind(samples, position.lat, position.lng)
+  }
+  let seeds = windSymbolSeeds(mode, size.x, size.y)
+  if (animateWindSymbols.value && !reducedMotion.value && seeds.length > 200) {
+    const stride = Math.ceil(seeds.length / 200)
+    seeds = seeds.filter((_, index) => index % stride === 0)
+  }
+  const draw = () => {
+    context.clearRect(0, 0, size.x, size.y)
+    drawWindSymbols(context, mode, size.x, size.y, 1, sampleAt, seeds)
+  }
+  draw()
+  if (!animateWindSymbols.value || reducedMotion.value) return
+  animateWindPoints(seeds, sampleAt, size, draw)
+}
 
-      for (const station of stations.value) {
-        const value = valueAccessor(station)
-        if (!Number.isFinite(value)) continue
-
-        const latDiff = Number(station.latitude) - lat
-        const lngDiff = Number(station.longitude) - lng
-        const distance = Math.hypot(latDiff, lngDiff)
-        if (distance <= 0.00001) {
-          totalValue = value
-          totalWeight = 1
-          break
+function animateWindPoints(points, sampleAt, size, draw) {
+  let previousTime = null
+  const animate = time => {
+    if (document.hidden) {
+      previousTime = null
+    } else if (previousTime == null || time - previousTime >= 50) {
+      const seconds = previousTime == null ? 0 : Math.min((time - previousTime) / 1000, 0.1)
+      previousTime = time
+      for (const point of points) {
+        const valid = advanceWindParticle(point, sampleAt(point.x, point.y), seconds)
+        if (!valid || point.age > 5 || point.x < 0 || point.y < 0 || point.x > size.x || point.y > size.y) {
+          point.x = Math.random() * size.x
+          point.y = Math.random() * size.y
+          point.age = 0
         }
-
-        const weight = 1 / (distance * distance + 0.0001)
-        totalWeight += weight
-        totalValue += value * weight
       }
+      draw()
+    }
+    particleFrame = requestAnimationFrame(animate)
+  }
+  particleFrame = requestAnimationFrame(animate)
+}
 
-      if (!totalWeight) continue
-
-      const interpolatedValue = totalValue / totalWeight
-      const ratio = Math.min(Math.max((interpolatedValue - valueMin) / (valueMax - valueMin), 0), 1)
-      const normalized = 0.15 + ratio * 0.85
-
-      points.push([lat, lng, Math.min(Math.max(normalized, 0), 1)])
+function startWindParticles(samples, size) {
+  if (!samples.some(sample => sample.east != null && Math.hypot(sample.east, sample.north) >= 0.05)) return
+  const context = createWindDirectionCanvas(size)
+  const particles = Array.from({ length: Math.min(160, Math.max(30, Math.round(size.x * size.y / 5000))) }, () => ({
+    x: Math.random() * size.x,
+    y: Math.random() * size.y,
+    age: Math.random() * 4,
+  }))
+  const draw = () => {
+    context.clearRect(0, 0, size.x, size.y)
+    context.fillStyle = 'rgba(25, 38, 42, 0.85)'
+    for (const particle of particles) {
+      context.beginPath()
+      context.arc(particle.x, particle.y, 1.5, 0, Math.PI * 2)
+      context.fill()
     }
   }
+  draw()
+  if (reducedMotion.value) return
 
-  return points
+  const sampleAt = (x, y) => {
+    const point = leafletMap.containerPointToLatLng([x, y])
+    return interpolateWind(samples, point.lat, point.lng)
+  }
+  animateWindPoints(particles, sampleAt, size, draw)
 }
 
 function renderWeatherLayers() {
   if (!leafletMap) return
+  const renderId = ++temperatureRenderId
+  temperatureFieldError.value = ''
+  temperatureFieldLoading.value = false
+  stopWindDirection()
   if (temperatureFieldLayer) leafletMap.removeLayer(temperatureFieldLayer)
-  if (windHeatLayer) leafletMap.removeLayer(windHeatLayer)
+  if (windFieldLayer) leafletMap.removeLayer(windFieldLayer)
   temperatureFieldLayer = null
-  windHeatLayer = null
+  windFieldLayer = null
 
   if (activeWeatherLayer.value === 'temperature') {
-    renderTemperatureField()
+    renderTemperatureField(renderId)
   }
 
-  if (activeWeatherLayer.value === 'wind' && window.L.heatLayer) {
-    const points = buildInterpolatedHeatPoints(
-      station => windFor(station.id_station)?.windspeedmph,
-      {
-        valueMin: scaleRanges.wind.minimum,
-        valueMax: scaleRanges.wind.maximum,
-      },
-    )
-
-    if (points.length) {
-      windHeatLayer = window.L.heatLayer(points, {
-        radius: 52,
-        blur: 38,
-        maxZoom: 16,
-        max: 1,
-        minOpacity: 0.35,
-        gradient: { 0.15: '#75c9e8', 0.45: '#57a773', 0.75: '#f3c14e', 1: '#d04a35' },
-      }).addTo(leafletMap)
-    }
-  }
+  if (activeWeatherLayer.value === 'wind') renderWindField()
 }
 
 async function loadWeatherReadings() {
   if (!stations.value.length) return
+  stopTimeline()
   readingsLoading.value = true
   readingsError.value = ''
   try {
@@ -339,6 +454,7 @@ async function loadWeatherReadings() {
       }
     }
     temperatureByStation.value = latestTemperature
+    temperatureGridCache.clear()
     temperatureTimeline.value = buildTemperatureTimeline(readings, stationIds, now)
     windByStation.value = latestWind
     let minimumTemperature = Infinity
@@ -368,28 +484,17 @@ async function loadWeatherReadings() {
   }
 }
 
-async function setWeatherLayer(layer) {
+function setWeatherLayer(layer) {
+  stopTimeline()
   activeWeatherLayer.value = layer
-  layerError.value = ''
   scaleError.value = ''
   updateStationPopups()
   renderWeatherLayers()
-  if (layer !== 'wind') return
-  try {
-    await loadExternalScript('https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js', 'L.heatLayer')
-    if (activeWeatherLayer.value === 'wind') renderWeatherLayers()
-  } catch (error) {
-    if (activeWeatherLayer.value === 'wind') {
-      activeWeatherLayer.value = 'none'
-      layerError.value = `No se pudo cargar la capa de viento: ${userErrorMessage(error)}`
-      console.error('No se pudo cargar la capa de viento', error)
-    }
-  }
 }
 
 function formatFrame(frame) {
   const format = date => date.toLocaleString('es-MX', {
-    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
   })
   return `${format(frame.start)} – ${format(frame.end)}`
 }
@@ -402,10 +507,51 @@ function updateStationPopups() {
 }
 
 watch(selectedHour, () => {
-  if (activeWeatherLayer.value !== 'temperature') return
+  if (activeWeatherLayer.value === 'none') return
   updateStationPopups()
   renderWeatherLayers()
 })
+
+watch(windRepresentation, () => {
+  if (activeWeatherLayer.value === 'wind') renderWeatherLayers()
+})
+
+watch(animateWindSymbols, () => {
+  if (activeWeatherLayer.value === 'wind') renderWeatherLayers()
+})
+
+function updateMotionPreference(event) {
+  reducedMotion.value = event.matches
+  if (activeWeatherLayer.value === 'wind') renderWeatherLayers()
+}
+
+function stopTimeline() {
+  if (timelineTimer != null) clearInterval(timelineTimer)
+  timelineTimer = null
+  timelinePlaying.value = false
+}
+
+function toggleTimeline() {
+  if (timelinePlaying.value) {
+    stopTimeline()
+    return
+  }
+  if (!selectedFrame.value || readingsLoading.value || temperatureTimeline.value.length < 2) return
+  if (selectedHour.value >= temperatureTimeline.value.length - 1) selectedHour.value = 0
+  timelinePlaying.value = true
+  timelineTimer = setInterval(() => {
+    if (document.hidden || selectedHour.value >= temperatureTimeline.value.length - 1) {
+      stopTimeline()
+      return
+    }
+    selectedHour.value += 1
+    if (selectedHour.value >= temperatureTimeline.value.length - 1) stopTimeline()
+  }, TIMELINE_INTERVAL_MS)
+}
+
+function onVisibilityChange() {
+  if (document.hidden) stopTimeline()
+}
 
 function resetScale(layer, redraw = true) {
   const range = layer === 'temperature'
@@ -427,11 +573,16 @@ function applyScale() {
     return
   }
   Object.assign(scaleRanges[layer], bounds)
+  if (layer === 'temperature') temperatureScaleInitialized = true
   scaleError.value = ''
   renderWeatherLayers()
 }
 
 onMounted(async () => {
+  motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
+  reducedMotion.value = motionPreference.matches
+  motionPreference.addEventListener('change', updateMotionPreference)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   try {
     // El mapa externo y el inventario son independientes; se cargan a la vez.
     const [, response] = await Promise.all([
@@ -470,6 +621,11 @@ watch(
 )
 
 onUnmounted(() => {
+  temperatureRenderId += 1
+  stopTimeline()
+  stopWindDirection()
+  motionPreference?.removeEventListener('change', updateMotionPreference)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   leafletMap?.remove()
   leafletMap = null
   markers.clear()
@@ -482,8 +638,8 @@ onUnmounted(() => {
       <div ref="mapElement" class="leaflet-map leaflet-map-full" aria-label="Mapa de estaciones"></div>
     </section>
     <aside class="map-sidebar map-sidebar-panel">
-      <section class="map-control-section">
-        <h2>Capa meteorológica</h2>
+      <details class="map-control-section map-disclosure">
+        <summary><h2>Capa meteorológica</h2><span class="map-disclosure-status">{{ activeWeatherLayer === 'none' ? 'Sin capa' : activeWeatherLayer === 'temperature' ? 'Temperatura' : 'Viento' }}</span></summary>
         <div class="map-button-group" aria-label="Seleccionar capa meteorológica">
           <button type="button" :aria-pressed="activeWeatherLayer === 'none'" @click="setWeatherLayer('none')">Sin capa</button>
           <button
@@ -499,11 +655,29 @@ onUnmounted(() => {
             @click="setWeatherLayer('wind')"
           >Viento</button>
         </div>
-        <p v-if="layerError" class="error" role="alert">{{ layerError }}</p>
-      </section>
+      </details>
 
-      <section v-if="activeWeatherLayer !== 'none'" class="map-control-section">
-        <h2>Escala de {{ activeWeatherLayer === 'temperature' ? 'temperatura (°C)' : 'viento (m/s)' }}</h2>
+      <details v-if="activeWeatherLayer === 'wind'" class="map-control-section map-disclosure map-wind-options">
+        <summary><h2>Representación de dirección</h2></summary>
+        <label for="wind-representation">Símbolos de viento</label>
+        <select id="wind-representation" v-model="windRepresentation" class="select">
+          <option value="arrows">Flechas</option>
+          <option value="barbs">Barbas de viento</option>
+          <option value="lines">Líneas de flujo</option>
+          <option value="particles">Partículas animadas</option>
+          <option value="none">Solo colores</option>
+        </select>
+        <p class="map-sidebar-note">{{ windRepresentationNotes[windRepresentation] }}</p>
+        <label v-if="['arrows', 'barbs', 'lines'].includes(windRepresentation)" class="map-wind-animation">
+          <input v-model="animateWindSymbols" type="checkbox" :disabled="reducedMotion" />
+          Animar símbolos
+        </label>
+        <p v-if="animateWindSymbols && !reducedMotion && ['arrows', 'barbs', 'lines'].includes(windRepresentation)" class="map-sidebar-note">El movimiento sigue la dirección del viento; la velocidad visual es ilustrativa.</p>
+        <p v-if="windRepresentation !== 'none' && reducedMotion" class="map-sidebar-note" role="status">Animación desactivada por la preferencia de movimiento reducido del dispositivo.</p>
+      </details>
+
+      <details v-if="activeWeatherLayer !== 'none'" class="map-control-section map-disclosure">
+        <summary><h2>Escala de {{ activeWeatherLayer === 'temperature' ? 'temperatura (°C)' : 'viento (m/s)' }}</h2></summary>
         <form class="map-scale-form" novalidate @submit.prevent="applyScale">
           <label>Mínimo
             <input v-model="scaleInputs[activeWeatherLayer].minimum" type="number" step="any" />
@@ -518,32 +692,40 @@ onUnmounted(() => {
           <p v-if="scaleError" class="error" role="alert">{{ scaleError }}</p>
         </form>
         <p class="map-sidebar-note">Los valores fuera del rango usan los colores de los extremos.</p>
-      </section>
+      </details>
 
-      <section v-if="activeWeatherLayer === 'temperature'" class="map-control-section map-timeline">
-        <h2>Línea de tiempo</h2>
-        <p class="map-sidebar-note">Últimas 24 horas · promedio por estación · hora local</p>
-        <label for="temperature-hour">Intervalo seleccionado</label>
-        <output v-if="selectedFrame" for="temperature-hour" aria-live="polite">{{ formatFrame(selectedFrame) }}</output>
-        <input id="temperature-hour" v-model.number="selectedHour" type="range" min="0" max="23" step="1"
-          :disabled="readingsLoading || !selectedFrame" :aria-valuetext="selectedFrame ? formatFrame(selectedFrame) : 'Sin datos'" />
+      <details v-if="activeWeatherLayer !== 'none'" class="map-control-section map-disclosure map-timeline">
+        <summary><h2>Línea de tiempo</h2><span v-if="timelinePlaying" class="map-disclosure-status">Reproduciendo</span></summary>
+        <p class="map-sidebar-note">{{ activeWeatherLayer === 'temperature' ? 'Últimas 24 horas · temperatura interpolada en el punto medio · hora local' : 'Últimas 24 horas · promedio por estación · hora local' }}</p>
+        <label for="weather-hour">Intervalo seleccionado</label>
+        <output v-if="selectedFrame" for="weather-hour" :aria-live="timelinePlaying ? 'off' : 'polite'">{{ formatFrame(selectedFrame) }}</output>
+        <p v-if="selectedFrame && activeWeatherLayer === 'temperature'" class="map-sidebar-note">Instante: {{ selectedFrame.temperatureTime.toLocaleString('es-MX') }}</p>
+        <input id="weather-hour" v-model.number="selectedHour" type="range" min="0" max="23" step="1"
+          :disabled="readingsLoading || !selectedFrame" :aria-valuetext="selectedFrame ? formatFrame(selectedFrame) : 'Sin datos'" @input="stopTimeline" />
         <div class="map-timeline-actions">
-          <button class="button" type="button" :disabled="readingsLoading || selectedHour === 0" @click="selectedHour--">← Anterior</button>
-          <button class="button" type="button" :disabled="readingsLoading || selectedHour === 23" @click="selectedHour++">Siguiente →</button>
-          <button class="button" type="button" :disabled="readingsLoading || !stations.length" @click="loadWeatherReadings">Actualizar</button>
+          <button class="button" type="button" :disabled="readingsLoading || selectedHour === 0" @click="stopTimeline(); selectedHour--">← Anterior</button>
+          <button class="button button-primary" type="button" :disabled="readingsLoading || !selectedFrame || temperatureTimeline.length < 2" @click="toggleTimeline">{{ timelinePlaying ? '⏸ Pausar' : '▶ Reproducir' }}</button>
+          <button class="button" type="button" :disabled="readingsLoading || selectedHour === 23" @click="stopTimeline(); selectedHour++">Siguiente →</button>
         </div>
-        <p v-if="!readingsLoading && selectedFrame && !selectedFrame.temperatures.size" class="map-sidebar-note" role="status">No hay temperaturas para este intervalo.</p>
-      </section>
+        <p class="map-sidebar-note">Reproducción: un intervalo cada 2 segundos; se detiene al llegar al último.</p>
+        <p v-if="!readingsLoading && selectedFrame && activeWeatherLayer === 'temperature' && !selectedFrame.temperatures.size" class="map-sidebar-note" role="status">No hay temperaturas interpolables para este instante.</p>
+        <p v-if="!readingsLoading && selectedFrame && activeWeatherLayer === 'wind' && !selectedFrame.winds.size" class="map-sidebar-note" role="status">No hay velocidades de viento para este intervalo.</p>
+      </details>
 
-      <section class="map-control-section">
-        <h2>Datos registrados</h2>
+      <p v-if="readingsError" class="map-sidebar-note map-sidebar-error" role="alert">{{ readingsError }}</p>
+      <p v-if="mapError" class="map-sidebar-note map-sidebar-error" role="alert">{{ mapError }}</p>
+      <p v-if="temperatureFieldError && activeWeatherLayer === 'temperature'" class="map-sidebar-note map-sidebar-error" role="alert">{{ temperatureFieldError }}</p>
+      <p v-if="temperatureFieldLoading && activeWeatherLayer === 'temperature'" class="map-sidebar-note" role="status">Calculando mapa de temperatura...</p>
+      <details class="map-control-section map-disclosure">
+        <summary><h2>Datos registrados</h2></summary>
         <p class="map-sidebar-note">
-          {{ readingsLoading ? 'Cargando lecturas...' : readingsError || (activeWeatherLayer === 'temperature' ? 'Temperatura media del intervalo seleccionado.' : 'Últimas lecturas del día UTC.') }}
+          {{ readingsLoading ? 'Cargando lecturas...' : readingsError || (activeWeatherLayer === 'temperature' ? 'Temperatura interpolada en el punto medio del intervalo.' : activeWeatherLayer === 'wind' ? 'Viento medio del intervalo seleccionado.' : 'Últimas lecturas del día UTC.') }}
         </p>
+        <button class="button" type="button" :disabled="readingsLoading || !stations.length" @click="loadWeatherReadings">Actualizar lecturas</button>
         <dl class="map-data-summary">
           <div><dt>Estaciones</dt><dd>{{ stations.length }}</dd></div>
-          <div><dt>Con temperatura</dt><dd>{{ activeWeatherLayer === 'temperature' ? (selectedFrame?.temperatures.size || 0) : temperatureByStation.size }}</dd></div>
-          <div><dt>{{ activeWeatherLayer === 'temperature' ? 'Lecturas del intervalo' : 'Lecturas del día UTC' }}</dt><dd>{{ (activeWeatherLayer === 'temperature' ? (selectedFrame?.readingCount || 0) : dailyReadingCount).toLocaleString('es-MX') }}</dd></div>
+          <div><dt>{{ activeWeatherLayer === 'wind' ? 'Con viento' : 'Con temperatura' }}</dt><dd>{{ activeWeatherLayer === 'temperature' ? (selectedFrame?.temperatures.size || 0) : activeWeatherLayer === 'wind' ? (selectedFrame?.winds.size || 0) : temperatureByStation.size }}</dd></div>
+          <div><dt>{{ activeWeatherLayer !== 'none' ? 'Lecturas del intervalo' : 'Lecturas del día UTC' }}</dt><dd>{{ (activeWeatherLayer === 'temperature' ? (selectedFrame?.readingCount || 0) : activeWeatherLayer === 'wind' ? (selectedFrame?.windReadingCount || 0) : dailyReadingCount).toLocaleString('es-MX') }}</dd></div>
         </dl>
         <div v-if="activeWeatherLayer === 'temperature'" class="map-heat-legend">
           <h3>Escala de temperatura (°C)</h3>
@@ -560,15 +742,18 @@ onUnmounted(() => {
             <span>{{ scaleRanges.wind.minimum }} m/s</span>
             <span>{{ scaleRanges.wind.maximum }} m/s</span>
           </div>
+          <p class="map-sidebar-note">Color: velocidad media interpolada. Estimación a partir de estaciones terrestres; puede extenderse sobre agua.</p>
+          <p v-if="windObservationSamples.length && windObservationSamples.every(sample => sample.speed === 0)" class="map-sidebar-note" role="status">Las estaciones disponibles registran viento en calma.</p>
+          <p v-else-if="windRepresentation !== 'none' && windObservationSamples.length && !windObservationSamples.some(sample => sample.east != null && Math.hypot(sample.east, sample.north) >= 0.05)" class="map-sidebar-note" role="status">No hay una dirección media definida para mostrar símbolos.</p>
         </div>
         <div v-if="!readingsLoading && !readingsError" class="map-legend"><span class="legend-dot"></span><span>Estación meteorológica</span></div>
-      </section>
+      </details>
 
-      <section class="map-control-section map-stations-section">
-        <h2>Estaciones</h2>
+      <details class="map-control-section map-disclosure map-stations-section">
+        <summary><h2>Estaciones</h2></summary>
         <ul class="map-list">
           <li v-if="loading">Cargando estaciones...</li>
-          <li v-else-if="mapError" class="error" role="alert">{{ mapError }}</li>
+          <li v-else-if="mapError" class="error">{{ mapError }}</li>
           <li v-else-if="!stations.length" class="empty">No hay estaciones con coordenadas disponibles.</li>
           <li v-for="station in stations" v-else :key="station.id_station" class="map-station-item">
             <button class="map-station-button" type="button" @click="selectStation(station)">
@@ -580,7 +765,7 @@ onUnmounted(() => {
             </button>
           </li>
         </ul>
-      </section>
+      </details>
     </aside>
   </main>
   <footer class="site-footer"><span>Chetuweather / Mapa</span></footer>

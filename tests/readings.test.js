@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 let server
 let api
 let requestedUrl
+let fetchOverride
 
 before(async () => {
   globalThis.localStorage = { getItem: () => null }
@@ -12,6 +13,7 @@ before(async () => {
   globalThis.CustomEvent = class CustomEvent {}
   globalThis.fetch = async url => {
     requestedUrl = new URL(url)
+    if (fetchOverride) return fetchOverride(requestedUrl)
     return {
       ok: true,
       status: 200,
@@ -68,4 +70,27 @@ test('oculta detalles internos y conserva mensajes esperados para el usuario', (
   assert.equal(api.userErrorMessage(unexpected), 'Inténtalo de nuevo más tarde.')
   assert.equal(api.userErrorMessage(duplicate), 'El correo electrónico ya está registrado')
   assert.equal(api.userErrorMessage(new Error('Error al cargar https://servidor/ruta')), 'Inténtalo de nuevo más tarde.')
+})
+
+test('consulta más de 31 días y admite respuestas diarias grandes', async () => {
+  const days = []
+  const row = { date: '2026-01-01T00:00:00Z', id_station: 1, windspeedmph: 0 }
+  fetchOverride = url => {
+    const day = url.searchParams.get('day')
+    days.push(day)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => day === '2026-01-01' ? Array(150_000).fill(row) : [],
+    }
+  }
+  try {
+    const readings = await api.getReadingsRange({ startDate: '2026-01-01', endDate: '2026-02-01' })
+    assert.equal(days.length, 32)
+    assert.equal(days[0], '2026-01-01')
+    assert.equal(days.at(-1), '2026-02-01')
+    assert.equal(readings.length, 150_000)
+  } finally {
+    fetchOverride = undefined
+  }
 })

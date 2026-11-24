@@ -219,7 +219,9 @@ export async function getReadingsRange({ startDate, endDate, stationIds = [] }, 
     const batch = await Promise.all(
       days.slice(index, index + CONCURRENCY).map(day => getReadingsForDay(day, stationIds, options)),
     )
-    readings.push(...batch.flat())
+    for (const dayReadings of batch) {
+      for (const reading of dayReadings) readings.push(reading)
+    }
   }
   return readings.map(normalizeReading).filter(reading => Number.isFinite(reading.date.getTime()))
 }

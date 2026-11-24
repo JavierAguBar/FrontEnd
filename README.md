@@ -53,8 +53,8 @@ Principales controles de la SPA:
 | `AuthDialog.vue` | Correo, nombre de usuario, nombre, apellidos y contraseña. |
 | `StationsView.vue` | Búsqueda y ciudad seleccionada. |
 | `ResultsView.vue` | Fechas, estación, orden, columnas visibles, unidades y modo de presentación. |
-| `ChartsView.vue` | Fechas, métrica, estación, tipo de gráfica, unidades y color de cada serie. |
-| `MapView.vue` | Capa meteorológica, intervalo horario de temperatura y rango de colores de temperatura o viento. |
+| `ChartsView.vue` | Fechas, métrica, estación, tipo de gráfica, unidades, color y visibilidad de cada serie. |
+| `MapView.vue` | Capa meteorológica, representación de dirección, intervalo horario y rango de colores de temperatura o viento. |
 | `SettingsView.vue` | Unidades, notificaciones, rol solicitado, motivo y contraseñas. |
 | `AdminMonitorView.vue` | Filtro de estado. |
 | `AdminAlertsView.vue` | Filtro de alertas y umbrales de aviso/críticos. |
@@ -74,14 +74,56 @@ reconocidos se conservan; otros detalles no se muestran. Las direcciones de
 las peticiones siguen siendo visibles en el navegador: ocultarlas en la página
 no sustituye la autorización ni las medidas de seguridad de la API.
 
-En el mapa, la línea de tiempo de temperatura divide las últimas 24 horas
-anteriores a la actualización en 24 intervalos consecutivos de una hora,
-mostrados en la zona horaria del navegador. Cada mapa interpola el promedio
-de temperatura de cada estación durante el intervalo elegido; los intervalos
-sin datos no muestran capa de temperatura. La escala automática utiliza los
-promedios de todo el periodo para facilitar la comparación entre intervalos.
-El botón «Actualizar» consulta una nueva ventana de 24 horas. La capa de viento
-continúa mostrando la última lectura disponible del día UTC actual.
+En Gráficas, el cuadro de color de cada estación abre su selector de color y
+el nombre muestra u oculta la serie. Ambas opciones se conservan al cambiar
+el tipo de gráfica, la unidad, la métrica o los datos durante la visita.
+Los resúmenes numéricos siguen considerando todas las lecturas consultadas,
+incluidas las estaciones ocultas.
+
+En Resultados, los encabezados con flechas permiten ordenar las mediciones
+también mediante teclado: Enter o Espacio alterna entre orden descendente,
+ascendente y el orden original por fecha.
+
+En Resultados y Gráficas, los usuarios con sesión pueden consultar rangos de
+fechas sin un máximo impuesto por la interfaz. Para más de 31 días se solicita
+confirmación, pues la descarga y el procesamiento pueden tardar y consumir
+mucha memoria. Sin sesión se mantienen los límites existentes: hasta 31 días
+por consulta en Resultados y los últimos 7 días en Gráficas. La API puede
+aplicar sus propios límites y controles de acceso.
+
+El panel del mapa organiza sus controles en secciones desplegables: pulsa
+cada título para abrirlo o cerrarlo sin cambiar los valores seleccionados.
+La línea de tiempo divide las últimas 24 horas anteriores a la actualización
+en 24 intervalos consecutivos de una hora, mostrados en la zona horaria del
+navegador. En el punto medio de cada intervalo, la temperatura se calcula
+linealmente entre las lecturas anterior y posterior de cada estación, siempre
+que estén separadas como máximo por una hora; se acepta una lectura exacta
+y no se extrapola. Se excluye la estación 10, fuera de Chetumal. El mapa
+aplica kriging ordinario gaussiano a las estaciones disponibles, con al menos
+tres estaciones y una malla de 100 × 100. La escala automática utiliza las
+temperaturas interpoladas de todo el periodo. Para este cálculo se requiere
+la versión de la API con `POST /api/heatmap/temperatura/grid`.
+El botón «Actualizar lecturas» consulta una nueva ventana de 24 horas. La línea
+de tiempo puede reproducirse automáticamente, avanzando un intervalo cada
+dos segundos hasta llegar al último; al iniciar desde el último, comienza en
+el primero. La selección manual, la actualización, el cambio de capa o
+dejar la página en segundo plano detienen la reproducción.
+La capa de viento utiliza los mismos intervalos: el color representa el promedio de
+velocidad por estación y las flechas la dirección media vectorial hacia donde
+sopla. La dirección medida indica de dónde procede el viento; si falta, la
+velocidad cuenta para el promedio, pero no se infiere dirección. La superficie
+es una estimación interpolada a partir de estaciones terrestres, no un
+pronóstico ni un recorte de costa, y puede extenderse sobre agua.
+La dirección puede mostrarse con flechas, barbas, líneas de flujo o partículas,
+o bien ocultarse para dejar solo los colores. Las barbas apuntan hacia la
+procedencia y usan nudos: media pluma 5, pluma 10, banderín 50; se redondean
+a los 5 nudos más cercanos. Las flechas, líneas y partículas apuntan hacia
+donde sopla el viento; flechas, barbas y líneas se dibujan en una capa nítida
+sobre el mapa y las líneas siguen el campo interpolado. Se pueden animar estas
+representaciones; las barbas conservan su orientación de procedencia mientras
+se desplazan hacia donde sopla el viento. La velocidad visual es ilustrativa.
+Las animaciones respetan la preferencia de movimiento reducido: las partículas
+quedan estáticas y los demás símbolos no se animan.
 
 ## Registro e inicio de sesión
 

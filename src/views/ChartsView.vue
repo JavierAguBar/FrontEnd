@@ -4,6 +4,8 @@ import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { loadExternalScript } from '@/utils/externalScript'
 import { isLoggedIn, openAuthDialog } from '@/services/auth'
 import { QUANTITIES, convert, selectedUnits, unitDecimals, unitLabel } from '@/services/units'
+import { confirmLongQuery, inclusiveDayCount, numericExtremes } from '@/services/queryRange'
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
 
 const today = new Date().toISOString().slice(0, 10)
 // Sin sesión solo se consultan los últimos 7 días (hoy incluido).
@@ -13,8 +15,7 @@ const oldestGuestDate = (() => {
   return date.toISOString().slice(0, 10)
 })()
 const minDate = computed(() => isLoggedIn.value ? undefined : oldestGuestDate)
-// Filtros de consulta editables; loadChartData limita fechas y duración antes
-// de llamar a la API, que sigue siendo responsable de validar la petición.
+// Los filtros se validan antes de consultar; la API debe validar la petición.
 const startDate = ref(today)
 const endDate = ref(today)
 const metric = ref('windspeedmph')
@@ -29,6 +30,7 @@ const chartCanvas = ref(null)
 const chartType = ref('line')
 // Se actualiza con el selector de color; solo cambia el aspecto de la serie.
 const stationColors = reactive({})
+const hiddenStations = reactive(new Set())
 const chartStationIds = ref([])
 const chartTypes = {
   line: 'Líneas',
@@ -61,8 +63,9 @@ const metricValues = computed(() => readings.value
 const average = computed(() => metricValues.value.length
   ? metricValues.value.reduce((sum, value) => sum + value, 0) / metricValues.value.length
   : null)
-const minimum = computed(() => metricValues.value.length ? Math.min(...metricValues.value) : null)
-const maximum = computed(() => metricValues.value.length ? Math.max(...metricValues.value) : null)
+const extremes = computed(() => numericExtremes(metricValues.value))
+const minimum = computed(() => extremes.value.minimum)
+const maximum = computed(() => extremes.value.maximum)
 
 function formatValue(value) {
   return Number.isFinite(value) ? `${value.toLocaleString('es-MX', { maximumFractionDigits: metrics[metric.value].quantity ? unitDecimals(metrics[metric.value].quantity) : 1 })} ${metricInfo.value.unit}` : '—'
@@ -127,6 +130,7 @@ function renderChart() {
       }),
       borderColor: color,
       backgroundColor: color,
+      hidden: hiddenStations.has(id),
       borderWidth: isBar ? 1 : 2,
       pointRadius: chartType.value === 'points' ? 3 : (buckets.length > 48 ? 0 : 2),
       showLine: chartType.value !== 'points',
@@ -136,6 +140,10 @@ function renderChart() {
     }
   })
 
+  const chartFontSize = () => window.innerWidth >= 1440
+    ? Math.min(16, 14 + (window.innerWidth - 1440) / 560)
+    : 12
+  const chartFont = { size: chartFontSize }
   chart = new window.Chart(chartCanvas.value, {
     type: isBar ? 'bar' : 'line',
     data: { labels, datasets },
@@ -143,10 +151,10 @@ function renderChart() {
       responsive: true,
       maintainAspectRatio: false,
       interaction: { intersect: false, mode: 'index' },
-      plugins: { legend: { display: stationIds.length > 1 } },
+      plugins: { legend: { display: false }, tooltip: { titleFont: chartFont, bodyFont: chartFont, footerFont: chartFont } },
       scales: {
-        x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0 } },
-        y: { title: { display: true, text: metricInfo.value.unit } },
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0, font: chartFont } },
+        y: { title: { display: true, text: metricInfo.value.unit, font: chartFont }, ticks: { font: chartFont } },
       },
     },
   })
@@ -158,14 +166,20 @@ function setStationColor(id, color) {
   renderChart()
 }
 
+function toggleStation(id) {
+  if (!hiddenStations.delete(id)) hiddenStations.add(id)
+  const index = chartStationIds.value.indexOf(id)
+  if (chart && index !== -1) {
+    chart.setDatasetVisibility(index, !hiddenStations.has(id))
+    chart.update()
+  }
+}
+
 /** Comprueba el intervalo, obtiene lecturas y actualiza métricas y gráfica. */
 async function loadChartData() {
   errorMessage.value = ''
-  loaded.value = false
-  const daySpan = Math.floor(
-    (new Date(`${endDate.value}T00:00:00Z`) - new Date(`${startDate.value}T00:00:00Z`)) / 86400000,
-  ) + 1
-  if (!startDate.value || !endDate.value || daySpan < 1) {
+  const daySpan = inclusiveDayCount(startDate.value, endDate.value)
+  if (daySpan == null) {
     errorMessage.value = 'Indica un rango de fechas válido.'
     return
   }
@@ -173,11 +187,9 @@ async function loadChartData() {
     errorMessage.value = 'Sin iniciar sesión solo puedes consultar los últimos 7 días.'
     return
   }
-  if (daySpan > 31) {
-    errorMessage.value = 'El rango máximo de consulta es de 31 días.'
-    return
-  }
+  if (!confirmLongQuery(daySpan, message => window.confirm(message))) return
 
+  loaded.value = false
   loading.value = true
   try {
     const queriedReadings = await getReadingsRange({
@@ -235,12 +247,15 @@ watch(isLoggedIn, loggedIn => {
 })
 
 onMounted(async () => {
+  loading.value = true
   try {
     await loadExternalScript('https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js', 'Chart')
     stations.value = await getStations()
     await loadChartData()
   } catch (error) {
     errorMessage.value = `No se pudo inicializar la gráfica: ${userErrorMessage(error)}`
+  } finally {
+    loading.value = false
   }
 })
 
@@ -307,16 +322,18 @@ onUnmounted(() => {
         <div><h2>{{ metricInfo.label }} · {{ metricInfo.unit }}</h2><p>Promedio por intervalo de 10 minutos (una hora para rangos mayores a 2 días).</p></div>
         <span class="graph-count"><strong>{{ readings.length.toLocaleString('es-MX') }}</strong> lecturas</span>
       </div>
-      <div class="graph-chart-wrap"><canvas ref="chartCanvas" aria-label="Serie histórica de mediciones" role="img"></canvas></div>
-      <p v-if="loading" class="graph-message" aria-live="polite">Cargando mediciones...</p>
-      <p v-else-if="errorMessage" class="graph-message error" role="alert">{{ errorMessage }}</p>
-      <p v-else-if="loaded && !metricValues.length" class="graph-message" aria-live="polite">No hay mediciones disponibles para este periodo y métrica.</p>
-      <div class="graph-legend" aria-label="Leyenda de la gráfica"><span><i class="legend-average"></i>Promedio por intervalo</span></div>
-      <div v-if="chartStationIds.length" class="station-colors" aria-label="Colores de las estaciones">
-        <label v-for="id in chartStationIds" :key="id" class="station-color">
-          <input type="color" :value="stationColors[id]" :aria-label="`Color de ${stationLabel(id)}`" @input="setStationColor(id, $event.target.value)" />
-          <span>{{ stationLabel(id) }}</span>
-        </label>
+      <div class="graph-chart-wrap">
+        <canvas ref="chartCanvas" aria-label="Serie histórica de mediciones" role="img"></canvas>
+        <div v-if="loading" class="graph-loading"><LoadingIndicator message="Cargando mediciones..." /></div>
+      </div>
+      <p v-if="!loading && errorMessage" class="graph-message error" role="alert">{{ errorMessage }}</p>
+      <p v-else-if="!loading && loaded && !metricValues.length" class="graph-message" aria-live="polite">No hay mediciones disponibles para este periodo y métrica.</p>
+      <p v-if="chartStationIds.length" class="station-colors-help">Selecciona el color para cambiarlo o el nombre para mostrar u ocultar la estación.</p>
+      <div v-if="chartStationIds.length" class="station-colors" role="group" aria-label="Series de estaciones">
+        <div v-for="id in chartStationIds" :key="id" class="station-color">
+          <input type="color" :value="stationColors[id]" :aria-label="`Color de ${stationLabel(id)}`" title="Cambiar color" @input="setStationColor(id, $event.target.value)" />
+          <button type="button" class="station-visibility" :aria-pressed="!hiddenStations.has(id)" @click="toggleStation(id)">{{ stationLabel(id) }}</button>
+        </div>
       </div>
     </section>
   </main>
