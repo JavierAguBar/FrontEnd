@@ -79,5 +79,5 @@ onMounted(async () => {
       </table>
     </div>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Inventario</span></footer>
+  <footer class="site-footer"><span>Chetuweather / Inventario</span></footer>
 </template>

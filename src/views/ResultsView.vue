@@ -4,6 +4,7 @@ import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { isLoggedIn, openAuthDialog } from '@/services/auth'
 import { QUANTITIES, convert, selectedUnits, unitDecimals, unitLabel } from '@/services/units'
 import { confirmLongQuery, inclusiveDayCount, numericExtremes } from '@/services/queryRange'
+import { DEFAULT_RESULT_COLUMNS, RESULT_COLUMNS } from '@/services/resultColumns'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 
 const PAGE_SIZE = 50
@@ -23,44 +24,35 @@ const loaded = ref(false)
 // Controla la visibilidad del panel de filtros; no interviene en la consulta.
 const isSidebarOpen = ref(false)
 
-const COLUMNS = [
-  { key: 'date', label: 'Fecha / hora' },
-  { key: 'station', label: 'Estación' },
-  { key: 'wind', label: 'Viento', sortField: 'windspeedmph' },
-  { key: 'direction', label: 'Dirección', sortField: 'winddir' },
-  { key: 'temperature', label: 'Temperatura', sortField: 'tempf' },
-  { key: 'humidity', label: 'Humedad', sortField: 'humidity' },
-]
-const visibleColumns = ref(COLUMNS.map(column => column.key))
-const shownColumns = computed(() => COLUMNS.filter(column => visibleColumns.value.includes(column.key)))
+const visibleColumns = ref([...DEFAULT_RESULT_COLUMNS])
+const shownColumns = computed(() => RESULT_COLUMNS.filter(column => visibleColumns.value.includes(column.key)))
 const columnCount = computed(() => Math.max(1, shownColumns.value.length))
-const isShown = key => visibleColumns.value.includes(key)
+const columnsByKey = Object.fromEntries(RESULT_COLUMNS.map(column => [column.key, column]))
+const sortableColumns = RESULT_COLUMNS.filter(column => column.field)
 
 // Preferencias de presentación controladas por los selectores y controles de tabla.
 const viewMode = ref('table')
 const expandedDays = reactive(new Set())
 const expandedHours = reactive(new Set())
-const numericFields = { wind: 'windspeedmph', direction: 'winddir', temperature: 'tempf', humidity: 'humidity' }
-const columnQuantity = { wind: 'speed', temperature: 'temperature' }
-const fixedSuffix = { direction: '°', humidity: '%' }
+const numericColumns = sortableColumns.filter(column => column.type !== 'date')
 
 /** Da formato a un valor de la columna, convirtiéndolo a la unidad elegida si aplica. */
 function formatColumn(column, value) {
-  const quantity = columnQuantity[column]
-  if (!quantity) return formatValue(value, fixedSuffix[column])
+  const { quantity, suffix } = columnsByKey[column]
+  if (!quantity) return formatValue(value, suffix)
   return Number.isFinite(value) ? `${convert(quantity, value).toFixed(unitDecimals(quantity))} ${unitLabel(quantity)}` : '—'
 }
 
-const columnLabel = column => columnQuantity[column.key] ? `${column.label} (${unitLabel(columnQuantity[column.key])})` : column.label
+const columnLabel = column => column.quantity ? `${column.label} (${unitLabel(column.quantity)})` : column.label
 const pad = value => String(value).padStart(2, '0')
 const dayKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 const hourKey = date => `${dayKey(date)}|${pad(date.getHours())}`
 
 function summarize(readings) {
   const averages = {}
-  for (const [column, field] of Object.entries(numericFields)) {
-    const values = readings.map(reading => reading[field]).filter(Number.isFinite)
-    averages[column] = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null
+  for (const column of numericColumns) {
+    const values = readings.map(reading => reading[column.field]).filter(Number.isFinite)
+    averages[column.key] = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null
   }
   return { count: readings.length, stations: new Set(readings.map(reading => reading.id_station)).size, averages }
 }
@@ -110,7 +102,7 @@ const groupedRows = computed(() => {
 
 function summaryCell(row, column) {
   if (column === 'station') return `${row.stations} ${row.stations === 1 ? 'estación' : 'estaciones'}`
-  if (column === 'date') return ''
+  if (column === 'date' || columnsByKey[column].type === 'date') return ''
   return formatColumn(column, row.averages[column])
 }
 /** Muestra u oculta el panel lateral de criterios. */
@@ -120,17 +112,17 @@ function toggleSidebar() {
 
 /** Ciclo por columna: mayor a menor, menor a mayor y de vuelta al orden por fecha. */
 function sortBy(column) {
-  if (!column.sortField) return
+  if (!column.field) return
   const [field, direction] = sortOrder.value.split(':')
-  if (field !== column.sortField) sortOrder.value = `${column.sortField}:desc`
-  else if (direction === 'desc') sortOrder.value = `${column.sortField}:asc`
+  if (field !== column.field) sortOrder.value = `${column.field}:desc`
+  else if (direction === 'desc') sortOrder.value = `${column.field}:asc`
   else sortOrder.value = 'date:desc'
   page.value = 1
 }
 
 function sortIndicator(column) {
   const [field, direction] = sortOrder.value.split(':')
-  if (field !== column.sortField) return ''
+  if (field !== column.field) return ''
   return direction === 'desc' ? '▼' : '▲'
 }
 
@@ -145,13 +137,15 @@ const filteredReadings = computed(() => {
   )
   const [field, direction] = sortOrder.value.split(':')
   // Al ordenar por un valor se omiten las lecturas sin dato en esa columna.
-  const sortable = field === 'date' ? result : result.filter(reading => Number.isFinite(reading[field]))
+  const sortable = field === 'date' ? result : result.filter(reading =>
+    reading[field] instanceof Date ? Number.isFinite(reading[field].getTime()) : Number.isFinite(reading[field]),
+  )
   return sortable.sort((left, right) => {
     const leftValue = left[field]
     const rightValue = right[field]
     const comparison = field === 'date'
       ? leftValue - rightValue
-      : (Number(leftValue) || 0) - (Number(rightValue) || 0)
+      : Number(leftValue) - Number(rightValue)
     return direction === 'asc' ? comparison : -comparison
   })
 })
@@ -185,13 +179,23 @@ function formatValue(value, suffix = '') {
   return Number.isFinite(value) ? `${value.toFixed(1)}${suffix}` : '—'
 }
 
-const csvValue = {
-  date: reading => reading.date.toISOString(),
-  station: reading => stationName(reading.id_station),
-  wind: reading => convert('speed', reading.windspeedmph),
-  direction: reading => reading.winddir,
-  temperature: reading => convert('temperature', reading.tempf),
-  humidity: reading => reading.humidity,
+function readingValue(column, reading) {
+  if (column.key === 'date') return reading.date
+  if (column.key === 'station') return stationName(reading.id_station)
+  return reading[column.field]
+}
+
+function displayReading(column, reading) {
+  const value = readingValue(column, reading)
+  if (column.key === 'station') return value
+  if (column.key === 'date' || column.type === 'date') return value ? formatDate(value) : '—'
+  return formatColumn(column.key, value)
+}
+
+function csvValue(column, reading) {
+  const value = readingValue(column, reading)
+  if (value instanceof Date) return value.toISOString()
+  return column.quantity ? convert(column.quantity, value) : value
 }
 
 /** Descarga en CSV las lecturas filtradas con las columnas visibles; solo para usuarios registrados. */
@@ -207,7 +211,7 @@ function exportCsv() {
   const rows = [
     shownColumns.value.map(column => escapeCell(columnLabel(column))).join(','),
     ...filteredReadings.value.map(reading =>
-      shownColumns.value.map(column => escapeCell(csvValue[column.key](reading))).join(',')),
+      shownColumns.value.map(column => escapeCell(csvValue(column, reading))).join(',')),
   ]
   const url = URL.createObjectURL(new Blob(['\ufeff' + rows.join('\n')], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a')
@@ -264,7 +268,7 @@ function clearFilters() {
   endDate.value = today
   stationId.value = ''
   sortOrder.value = 'date:desc'
-  visibleColumns.value = COLUMNS.map(column => column.key)
+  visibleColumns.value = [...DEFAULT_RESULT_COLUMNS]
   loadReadings()
 }
 
@@ -334,20 +338,16 @@ onMounted(() => {
               <select id="filter-order" v-model="sortOrder" class="select">
                 <option value="date:desc">Fecha: más recientes</option>
                 <option value="date:asc">Fecha: más antiguas</option>
-                <option value="windspeedmph:desc">Viento: máximo primero</option>
-                <option value="windspeedmph:asc">Viento: mínimo primero</option>
-                <option value="tempf:desc">Temperatura: máxima primero</option>
-                <option value="tempf:asc">Temperatura: mínima primero</option>
-                <option value="winddir:desc">Dirección: mayor primero</option>
-                <option value="winddir:asc">Dirección: menor primero</option>
-                <option value="humidity:desc">Humedad: máxima primero</option>
-                <option value="humidity:asc">Humedad: mínima primero</option>
+                <template v-for="column in sortableColumns" :key="column.key">
+                  <option :value="`${column.field}:desc`">{{ column.label }}: mayor primero</option>
+                  <option :value="`${column.field}:asc`">{{ column.label }}: menor primero</option>
+                </template>
               </select>
             </div>
 
             <fieldset class="form-group unit-picker-group">
               <legend>Unidades</legend>
-              <label v-for="key in ['speed', 'temperature']" :key="key" class="unit-row">
+              <label v-for="key in ['speed', 'temperature', 'pressure', 'rain']" :key="key" class="unit-row">
                 <span>{{ QUANTITIES[key].label }}</span>
                 <select v-model="selectedUnits[key]" class="select">
                   <option v-for="(unit, unitKey) in QUANTITIES[key].units" :key="unitKey" :value="unitKey">{{ unit.label }}</option>
@@ -357,7 +357,7 @@ onMounted(() => {
 
             <fieldset class="form-group column-picker-group">
               <legend>Datos a mostrar</legend>
-              <label v-for="column in COLUMNS" :key="column.key" class="check-row">
+              <label v-for="column in RESULT_COLUMNS" :key="column.key" class="check-row">
                 <input v-model="visibleColumns" type="checkbox" :value="column.key" />
                 <span>{{ column.label }}</span>
               </label>
@@ -406,11 +406,11 @@ onMounted(() => {
               <th
                 v-for="column in shownColumns"
                 :key="column.key"
-                :class="{ 'is-sortable': column.sortField }"
-                :aria-sort="column.sortField && sortIndicator(column) ? (sortIndicator(column) === '▼' ? 'descending' : 'ascending') : undefined"
+                :class="{ 'is-sortable': column.field }"
+                :aria-sort="column.field && sortIndicator(column) ? (sortIndicator(column) === '▼' ? 'descending' : 'ascending') : undefined"
                 scope="col"
               >
-                <button v-if="column.sortField" class="table-sort-button" type="button" :aria-label="`Ordenar por ${columnLabel(column)}`" @click="sortBy(column)">
+                <button v-if="column.field" class="table-sort-button" type="button" :aria-label="`Ordenar por ${columnLabel(column)}`" @click="sortBy(column)">
                   {{ columnLabel(column) }} <span class="sort-indicator" aria-hidden="true">{{ sortIndicator(column) || '↕' }}</span>
                 </button>
                 <template v-else>{{ columnLabel(column) }}</template>
@@ -433,12 +433,7 @@ onMounted(() => {
                     </template>
                   </tr>
                   <tr v-else class="result-reading-row">
-                    <td v-if="isShown('date')" class="mono">{{ formatDate(row.reading.date) }}</td>
-                    <td v-if="isShown('station')">{{ stationName(row.reading.id_station) }}</td>
-                    <td v-if="isShown('wind')">{{ formatColumn('wind', row.reading.windspeedmph) }}</td>
-                    <td v-if="isShown('direction')">{{ formatColumn('direction', row.reading.winddir) }}</td>
-                    <td v-if="isShown('temperature')">{{ formatColumn('temperature', row.reading.tempf) }}</td>
-                    <td v-if="isShown('humidity')">{{ formatColumn('humidity', row.reading.humidity) }}</td>
+                    <td v-for="column in shownColumns" :key="column.key" :class="{ mono: column.key === 'date' || column.type === 'date' }">{{ displayReading(column, row.reading) }}</td>
                   </tr>
                 </template>
               </template>
@@ -446,12 +441,7 @@ onMounted(() => {
                 <td :colspan="columnCount" class="empty">{{ errorMessage && loaded ? 'No fue posible consultar las lecturas.' : loaded ? 'No hay lecturas para los filtros seleccionados.' : 'Selecciona un periodo para consultar.' }}</td>
               </tr>
               <tr v-for="reading in visibleReadings" v-else-if="viewMode === 'table'" :key="`${reading.id_station}-${reading.date.toISOString()}`">
-                <td v-if="isShown('date')" class="mono">{{ formatDate(reading.date) }}</td>
-                <td v-if="isShown('station')">{{ stationName(reading.id_station) }}</td>
-                <td v-if="isShown('wind')">{{ formatColumn('wind', reading.windspeedmph) }}</td>
-                <td v-if="isShown('direction')">{{ formatColumn('direction', reading.winddir) }}</td>
-                <td v-if="isShown('temperature')">{{ formatColumn('temperature', reading.tempf) }}</td>
-                <td v-if="isShown('humidity')">{{ formatColumn('humidity', reading.humidity) }}</td>
+                <td v-for="column in shownColumns" :key="column.key" :class="{ mono: column.key === 'date' || column.type === 'date' }">{{ displayReading(column, reading) }}</td>
               </tr>
             </tbody>
           </table>
@@ -464,5 +454,5 @@ onMounted(() => {
       </section>
     </div>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Resultados</span></footer>
+  <footer class="site-footer"><span>Chetuweather / Resultados</span></footer>
 </template>

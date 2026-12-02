@@ -106,5 +106,5 @@ async function toggleDesktop() {
       </section>
     </div>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Alertas</span><span>Panel de administración</span></footer>
+  <footer class="site-footer"><span>Chetuweather / Alertas</span><span>Panel de administración</span></footer>
 </template>

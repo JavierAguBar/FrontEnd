@@ -77,12 +77,21 @@ no sustituye la autorización ni las medidas de seguridad de la API.
 En Gráficas, el cuadro de color de cada estación abre su selector de color y
 el nombre muestra u oculta la serie. Ambas opciones se conservan al cambiar
 el tipo de gráfica, la unidad, la métrica o los datos durante la visita.
-Los resúmenes numéricos siguen considerando todas las lecturas consultadas,
-incluidas las estaciones ocultas.
+El resumen utiliza los mismos puntos promediados por estación e intervalo que
+la gráfica: promedio, mínimo y máximo de esos puntos, incluidas las estaciones
+ocultas. No son necesariamente los extremos de las lecturas originales. Las
+fechas y estación se aplican al pulsar «Consultar».
+Al pasar el cursor sobre un punto o una barra, se muestran los datos de ese
+elemento, no los de todas las estaciones en el mismo intervalo.
 
 En Resultados, los encabezados con flechas permiten ordenar las mediciones
 también mediante teclado: Enter o Espacio alterna entre orden descendente,
 ascendente y el orden original por fecha.
+En «Datos a mostrar» se pueden añadir mediciones interiores, ráfagas,
+precipitaciones, presión y la fecha de la última lluvia. Las columnas
+adicionales se incluyen en la tabla, la vista agrupada y el CSV; las unidades
+de lluvia y presión también se pueden cambiar en el panel. Las filas agrupadas
+presentan promedios numéricos y no resumen la fecha de la última lluvia.
 
 En Resultados y Gráficas, los usuarios con sesión pueden consultar rangos de
 fechas sin un máximo impuesto por la interfaz. Para más de 31 días se solicita
@@ -98,22 +107,47 @@ en 24 intervalos consecutivos de una hora, mostrados en la zona horaria del
 navegador. En el punto medio de cada intervalo, la temperatura se calcula
 linealmente entre las lecturas anterior y posterior de cada estación, siempre
 que estén separadas como máximo por una hora; se acepta una lectura exacta
-y no se extrapola. Se excluye la estación 10, fuera de Chetumal. El mapa
-aplica kriging ordinario gaussiano a las estaciones disponibles, con al menos
-tres estaciones y una malla de 100 × 100. La escala automática utiliza las
-temperaturas interpoladas de todo el periodo. Para este cálculo se requiere
-la versión de la API con `POST /api/heatmap/temperatura/grid`.
+y no se extrapola en el tiempo. Solo se utilizan estaciones de Chetumal. La
+superficie de temperatura se estima mediante ponderación por distancia inversa
+con al menos tres estaciones y una malla de 300 × 300. La escala automática
+utiliza las temperaturas interpoladas de todo el periodo.
 El botón «Actualizar lecturas» consulta una nueva ventana de 24 horas. La línea
 de tiempo puede reproducirse automáticamente, avanzando un intervalo cada
 dos segundos hasta llegar al último; al iniciar desde el último, comienza en
 el primero. La selección manual, la actualización, el cambio de capa o
 dejar la página en segundo plano detienen la reproducción.
+El mapa abre con la capa de viento y flechas animadas por defecto; la animación
+respeta la preferencia de movimiento reducido del dispositivo.
 La capa de viento utiliza los mismos intervalos: el color representa el promedio de
 velocidad por estación y las flechas la dirección media vectorial hacia donde
 sopla. La dirección medida indica de dónde procede el viento; si falta, la
-velocidad cuenta para el promedio, pero no se infiere dirección. La superficie
-es una estimación interpolada a partir de estaciones terrestres, no un
-pronóstico ni un recorte de costa, y puede extenderse sobre agua.
+velocidad cuenta para el promedio, pero no se infiere dirección. Los colores
+de temperatura y viento abarcan un rectángulo aproximado construido a partir
+de todas las estaciones de Chetumal, con un margen de 1 km por lado. No es un
+límite oficial ni garantiza cubrir toda la ciudad. Las zonas fuera de la
+envolvente convexa de las estaciones con datos para esa variable e intervalo
+son extrapolaciones de menor confiabilidad, identificadas al pulsar el mapa.
+En viento, flechas, barbas, líneas y partículas se dibujan en rojo fuera de la
+envolvente de las estaciones con dirección disponible. La zona de dirección
+interpolada puede ser menor que la de velocidad interpolada. En «Solo colores»
+no se usa el rojo como advertencia: se puede consultar el punto con un clic.
+Si no existen tres ubicaciones distintas y no alineadas, no se dibuja la
+superficie o representación correspondiente y se muestra un aviso.
+El mapa base y los marcadores no se recortan. Las superficies son
+estimaciones, no mediciones en cada punto ni pronósticos; estar dentro de la
+envolvente evita extrapolar fuera de las estaciones, pero no garantiza la
+precisión, especialmente si están muy separadas. Fuera de la envolvente la
+estimación es una extrapolación y no se conoce su error.
+La temperatura se representa con 17 bandas de color y un suavizado visual al
+ampliar la imagen; la escala muestra las mismas bandas. Los valores consultados mantienen su precisión
+numérica y no se redondean a los límites de las bandas.
+Al hacer clic en el mapa se consulta la interpolación de la capa activa en ese
+punto: temperatura en el instante seleccionado o velocidad media del viento
+en el intervalo. El resultado identifica las extrapolaciones; fuera del área
+aproximada o sin datos disponibles se muestra un aviso. Al cambiar
+de capa, intervalo o actualizar lecturas se cierra el
+resultado para evitar mostrar valores desactualizados. Los marcadores de las
+estaciones conservan su información propia.
 La dirección puede mostrarse con flechas, barbas, líneas de flujo o partículas,
 o bien ocultarse para dejar solo los colores. Las barbas apuntan hacia la
 procedencia y usan nudos: media pluma 5, pluma 10, banderín 50; se redondean
@@ -140,7 +174,7 @@ prueba en el puerto 8001 admite ambos campos; la versión de producción en el
 puerto 8010 actualmente solo admite `username`.
 
 La unicidad de cuentas se garantiza en MongoDB mediante índices creados por
-la API, no mediante la validación del navegador. Consulte el README de la API
+la API, no mediante la validación del navegador. Consulte [README_Api.md](../Api/README_Api.md)
 para los requisitos de instalación y la resolución de duplicados existentes.
 
 ## Desarrollo
@@ -161,3 +195,21 @@ usando la ruta relativa `/api`.
 
 Las bibliotecas de mapas y gráficas se cargan desde CDN; el navegador necesita
 acceso a esos servicios para mostrarlas.
+
+## Seguridad
+
+- Los tokens de acceso y renovación se guardan en `localStorage`
+  (`src/services/auth.js`). Esto facilita la sesión, pero el almacenamiento
+  puede ser leído por JavaScript de la página; una vulnerabilidad XSS podría
+  exponer los tokens. No guardes secretos ni credenciales sensibles allí.
+- Las restricciones de navegación de `src/router/index.js` solo controlan qué
+  vistas muestra la interfaz. No autorizan operaciones: cada endpoint de la
+  API debe comprobar el token y los permisos.
+- Los datos de formularios, `localStorage` y las respuestas de la API deben
+  considerarse manipulables. La validación y autorización definitivas deben
+  realizarse en el backend.
+- La URL de la API configurada para producción está en `.env.production`.
+  Las variables `VITE_*` se incorporan al bundle y no deben contener secretos.
+
+Para las medidas y recomendaciones del backend, consulta
+[README_Api.md](../Api/README_Api.md).

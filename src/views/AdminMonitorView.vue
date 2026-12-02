@@ -93,5 +93,5 @@ function formatDate(date) {
       </table>
     </div>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Monitoreo</span><span>Panel de administración</span></footer>
+  <footer class="site-footer"><span>Chetuweather / Monitoreo</span><span>Panel de administración</span></footer>
 </template>

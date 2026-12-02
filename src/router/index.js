@@ -48,11 +48,11 @@ router.beforeEach(to => {
 })
 
 const pageTitles = {
-  home: 'Viento Norte | Inicio',
-  map: 'Viento Norte | Mapa',
+  home: 'Chetuweather | Inicio',
+  map: 'Chetuweather | Mapa',
   stations: 'Chetuweather | Estaciones',
   results: 'Chetuweather | Resultados',
-  charts: 'Viento Norte | Gráficas',
+  charts: 'Chetuweather | Gráficas',
   'admin-monitor': 'Chetuweather | Monitoreo',
   'admin-alerts': 'Chetuweather | Alertas',
   settings: 'Chetuweather | Configuración',
@@ -60,7 +60,7 @@ const pageTitles = {
 
 // Actualiza el título del navegador tras cada navegación completada.
 router.afterEach(to => {
-  document.title = pageTitles[to.name] || 'Viento Norte'
+  document.title = pageTitles[to.name] || 'Chetuweather'
 })
 
 export default router

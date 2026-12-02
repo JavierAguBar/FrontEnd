@@ -44,7 +44,7 @@ onUnmounted(() => {
 
 <template>
   <header class="topbar">
-    <RouterLink class="brand" to="/"><span class="brand-mark">VN</span><span>Chetuweather</span></RouterLink>
+    <RouterLink class="brand" to="/"><span class="brand-mark">CW</span><span>Chetuweather</span></RouterLink>
     <nav class="nav-links" aria-label="Navegación principal">
       <RouterLink to="/" active-class="active" exact-active-class="active">Inicio</RouterLink>
       <RouterLink to="/mapa" active-class="active">Mapa</RouterLink>

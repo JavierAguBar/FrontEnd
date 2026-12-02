@@ -127,7 +127,7 @@ function buildRangeParameters({ startDate, endDate, stationIds = [] }) {
   // Estos argumentos proceden del estado de las vistas y pueden modificarse
   // en el navegador; son parámetros de petición, no una política de acceso.
   const parameters = new URLSearchParams({
-    columnas: 'date,id_station,tempf,tempinf,dewPoint,dewPointin,feelsLike,feelsLikein,humidity,humidityin,windspeedmph,windgustmph,maxdailygust,winddir,winddir_avg10m,hourlyrainin,eventrainin,dailyrainin,weeklyrainin,monthlyrainin,yearlyrainin,totalrainin,baromrelin,baromabsin,battout',
+    columnas: 'date,id_station,tempf,tempinf,dewPoint,dewPointin,feelsLike,feelsLikein,humidity,humidityin,windspeedmph,windgustmph,maxdailygust,winddir,winddir_avg10m,hourlyrainin,eventrainin,dailyrainin,weeklyrainin,monthlyrainin,yearlyrainin,totalrainin,baromrelin,baromabsin,lastRain,battout',
   })
   if (stationIds.length) parameters.set('estaciones', stationIds.join(','))
   return { parameters, startDate, endDate }
@@ -141,10 +141,12 @@ function buildRangeParameters({ startDate, endDate, stationIds = [] }) {
 function normalizeReading(reading) {
   // Los valores del servidor se convierten al modelo de la vista, no se asumen
   // confiables ni se usan para autorizar acciones en el cliente.
-  const dateValue = reading.date?.$date ?? reading.date
-  const date = dateValue?.$numberLong
-    ? new Date(Number(dateValue.$numberLong))
-    : new Date(dateValue)
+  const parseDate = value => {
+    const raw = value?.$date ?? value
+    if (raw == null || raw === '') return null
+    const date = new Date(raw?.$numberLong != null ? Number(raw.$numberLong) : raw)
+    return Number.isFinite(date.getTime()) ? date : null
+  }
   const numberAt = (field, group, key, convertRaw = value => value) => {
     const raw = reading[field]
     const value = raw ?? reading[group]?.[key]
@@ -159,7 +161,8 @@ function normalizeReading(reading) {
 
   return {
     ...reading,
-    date,
+    date: parseDate(reading.date),
+    lastRain: parseDate(reading.lastRain),
     id_station: Number(reading.id_station),
     tempf: numberAt('tempf', 'temperatura', '11', celsius),
     tempinf: numberAt('tempinf', 'temperatura', '13', celsius),
@@ -223,5 +226,5 @@ export async function getReadingsRange({ startDate, endDate, stationIds = [] }, 
       for (const reading of dayReadings) readings.push(reading)
     }
   }
-  return readings.map(normalizeReading).filter(reading => Number.isFinite(reading.date.getTime()))
+  return readings.map(normalizeReading).filter(reading => reading.date != null)
 }

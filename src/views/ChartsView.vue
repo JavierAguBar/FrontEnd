@@ -4,7 +4,8 @@ import { getReadingsRange, getStations, userErrorMessage } from '@/services/api'
 import { loadExternalScript } from '@/utils/externalScript'
 import { isLoggedIn, openAuthDialog } from '@/services/auth'
 import { QUANTITIES, convert, selectedUnits, unitDecimals, unitLabel } from '@/services/units'
-import { confirmLongQuery, inclusiveDayCount, numericExtremes } from '@/services/queryRange'
+import { confirmLongQuery, inclusiveDayCount } from '@/services/queryRange'
+import { buildChartSeries } from '@/services/chartSeries'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 
 const today = new Date().toISOString().slice(0, 10)
@@ -22,6 +23,8 @@ const metric = ref('windspeedmph')
 const stationId = ref('')
 const stations = ref([])
 const readings = ref([])
+const appliedPeriod = ref({ startDate: today, endDate: today })
+const appliedStationId = ref('')
 const loading = ref(false)
 const loaded = ref(false)
 const errorMessage = ref('')
@@ -57,15 +60,9 @@ const metricInfo = computed(() => {
 })
 // Convierte desde la unidad base de la API a la elegida (humedad no se convierte).
 const toDisplay = value => metrics[metric.value].quantity ? convert(metrics[metric.value].quantity, value) : value
-const metricValues = computed(() => readings.value
-  .map(reading => toDisplay(reading[metric.value]))
-  .filter(Number.isFinite))
-const average = computed(() => metricValues.value.length
-  ? metricValues.value.reduce((sum, value) => sum + value, 0) / metricValues.value.length
-  : null)
-const extremes = computed(() => numericExtremes(metricValues.value))
-const minimum = computed(() => extremes.value.minimum)
-const maximum = computed(() => extremes.value.maximum)
+const chartSeries = computed(() => buildChartSeries(
+  readings.value, metric.value, toDisplay, appliedPeriod.value.startDate, appliedPeriod.value.endDate,
+))
 
 function formatValue(value) {
   return Number.isFinite(value) ? `${value.toLocaleString('es-MX', { maximumFractionDigits: metrics[metric.value].quantity ? unitDecimals(metrics[metric.value].quantity) : 1 })} ${metricInfo.value.unit}` : '—'
@@ -81,35 +78,7 @@ function renderChart() {
   if (!chartCanvas.value || !window.Chart) return
   if (chart) chart.destroy()
 
-  const daySpan = Math.floor(
-    (new Date(`${endDate.value}T00:00:00Z`) - new Date(`${startDate.value}T00:00:00Z`)) / 86400000,
-  ) + 1
-  const bucketSize = daySpan > 2 ? 60 * 60 * 1000 : 10 * 60 * 1000
-  const grouped = new Map()
-
-  for (const reading of readings.value) {
-    // Intervalos largos usan una hora para limitar puntos; periodos cortos
-    // mantienen resolución de diez minutos.
-    const value = toDisplay(reading[metric.value])
-    if (!Number.isFinite(value)) continue
-    const bucket = Math.floor(reading.date.getTime() / bucketSize) * bucketSize
-    const key = `${reading.id_station}:${bucket}`
-    const current = grouped.get(key) || {
-      stationId: reading.id_station,
-      bucket,
-      total: 0,
-      count: 0,
-      min: Infinity,
-      max: -Infinity,
-    }
-    current.total += value
-    current.count += 1
-    current.min = Math.min(current.min, value)
-    current.max = Math.max(current.max, value)
-    grouped.set(key, current)
-  }
-
-  const groupedReadings = [...grouped.values()]
+  const { daySpan, points: groupedReadings } = chartSeries.value
   const buckets = [...new Set(groupedReadings.map(item => item.bucket))].sort((left, right) => left - right)
   const stationIds = [...new Set(groupedReadings.map(item => item.stationId))]
   const byStationAndBucket = new Map(groupedReadings.map(item => [`${item.stationId}:${item.bucket}`, item]))
@@ -126,13 +95,14 @@ function renderChart() {
       label: stationLabel(id),
       data: buckets.map(bucket => {
         const item = byStationAndBucket.get(`${id}:${bucket}`)
-        return item ? item.total / item.count : null
+        return item ? item.value : null
       }),
       borderColor: color,
       backgroundColor: color,
       hidden: hiddenStations.has(id),
       borderWidth: isBar ? 1 : 2,
       pointRadius: chartType.value === 'points' ? 3 : (buckets.length > 48 ? 0 : 2),
+      pointHitRadius: 8,
       showLine: chartType.value !== 'points',
       fill: chartType.value === 'area',
       tension: 0.25,
@@ -150,8 +120,11 @@ function renderChart() {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      interaction: { intersect: false, mode: 'index' },
-      plugins: { legend: { display: false }, tooltip: { titleFont: chartFont, bodyFont: chartFont, footerFont: chartFont } },
+      interaction: { intersect: true, mode: 'nearest' },
+      plugins: {
+        legend: { display: false },
+        tooltip: { titleFont: chartFont, bodyFont: chartFont, footerFont: chartFont, filter: (_item, index) => index === 0 },
+      },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0, font: chartFont } },
         y: { title: { display: true, text: metricInfo.value.unit, font: chartFont }, ticks: { font: chartFont } },
@@ -177,34 +150,42 @@ function toggleStation(id) {
 
 /** Comprueba el intervalo, obtiene lecturas y actualiza métricas y gráfica. */
 async function loadChartData() {
+  if (loading.value) return
   errorMessage.value = ''
-  const daySpan = inclusiveDayCount(startDate.value, endDate.value)
+
+  const requestedStart = startDate.value
+  const requestedEnd = endDate.value
+  const requestedStation = stationId.value
+  const daySpan = inclusiveDayCount(requestedStart, requestedEnd)
   if (daySpan == null) {
     errorMessage.value = 'Indica un rango de fechas válido.'
     return
   }
-  if (!isLoggedIn.value && startDate.value < oldestGuestDate) {
+  if (!isLoggedIn.value && requestedStart < oldestGuestDate) {
     errorMessage.value = 'Sin iniciar sesión solo puedes consultar los últimos 7 días.'
     return
   }
   if (!confirmLongQuery(daySpan, message => window.confirm(message))) return
 
-  loaded.value = false
   loading.value = true
   try {
     const queriedReadings = await getReadingsRange({
-      startDate: startDate.value,
-      endDate: endDate.value,
-      stationIds: stationId.value ? [stationId.value] : [],
+      startDate: requestedStart,
+      endDate: requestedEnd,
+      stationIds: requestedStation ? [requestedStation] : [],
     })
-    readings.value = stationId.value
-      ? queriedReadings.filter(reading => reading.id_station === Number(stationId.value))
+    readings.value = requestedStation
+      ? queriedReadings.filter(reading => reading.id_station === Number(requestedStation))
       : queriedReadings
+    appliedPeriod.value = { startDate: requestedStart, endDate: requestedEnd }
+    appliedStationId.value = requestedStation
     loaded.value = true
     renderChart()
   } catch (error) {
     if (error.status === 404) {
       readings.value = []
+      appliedPeriod.value = { startDate: requestedStart, endDate: requestedEnd }
+      appliedStationId.value = requestedStation
       loaded.value = true
       chartStationIds.value = []
       if (chart) {
@@ -217,20 +198,6 @@ async function loadChartData() {
   } finally {
     loading.value = false
   }
-}
-
-/** Aplica uno de los periodos rápidos disponibles y consulta sus lecturas. */
-async function setPeriod(period) {
-  if (period === 'today') {
-    startDate.value = today
-    endDate.value = today
-  } else {
-    const start = new Date(`${today}T00:00:00Z`)
-    start.setUTCDate(start.getUTCDate() - 6)
-    startDate.value = start.toISOString().slice(0, 10)
-    endDate.value = today
-  }
-  await loadChartData()
 }
 
 // Redibuja al cambiar la unidad de la métrica mostrada.
@@ -251,6 +218,7 @@ onMounted(async () => {
   try {
     await loadExternalScript('https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js', 'Chart')
     stations.value = await getStations()
+    loading.value = false
     await loadChartData()
   } catch (error) {
     errorMessage.value = `No se pudo inicializar la gráfica: ${userErrorMessage(error)}`
@@ -271,10 +239,6 @@ onUnmounted(() => {
       <p>Compara las mediciones meteorológicas por estación y periodo.</p>
     </div>
 
-    <div class="graph-periods" role="group" aria-label="Periodo de consulta">
-      <button class="graph-period" type="button" :disabled="loading" @click="setPeriod('today')">Hoy</button>
-      <button class="graph-period" type="button" :disabled="loading" @click="setPeriod('week')">Últimos 7 días</button>
-    </div>
     <section class="toolbar graph-filters" aria-label="Filtros de gráficas">
       <label>Medición
         <select v-model="metric" class="select" @change="renderChart">
@@ -312,14 +276,14 @@ onUnmounted(() => {
     </p>
 
     <section class="metric-strip graph-summary" aria-label="Resumen de mediciones">
-      <div class="metric"><label>Promedio del periodo</label><strong>{{ formatValue(average) }}</strong></div>
-      <div class="metric"><label>Mínimo registrado</label><strong>{{ formatValue(minimum) }}</strong></div>
-      <div class="metric"><label>Máximo registrado</label><strong>{{ formatValue(maximum) }}</strong></div>
+      <div class="metric"><label>Promedio del periodo</label><strong>{{ formatValue(chartSeries.average) }}</strong></div>
+      <div class="metric"><label>Mínimo de intervalos</label><strong>{{ formatValue(chartSeries.minimum) }}</strong></div>
+      <div class="metric"><label>Máximo de intervalos</label><strong>{{ formatValue(chartSeries.maximum) }}</strong></div>
     </section>
 
     <section class="graph-panel" aria-label="Gráfica de mediciones">
       <div class="graph-panel-heading">
-        <div><h2>{{ metricInfo.label }} · {{ metricInfo.unit }}</h2><p>Promedio por intervalo de 10 minutos (una hora para rangos mayores a 2 días).</p></div>
+        <div><h2>{{ metricInfo.label }} · {{ metricInfo.unit }}</h2><p v-if="loaded">Consulta: {{ appliedPeriod.startDate }} a {{ appliedPeriod.endDate }} · {{ appliedStationId ? stationLabel(Number(appliedStationId)) : 'Todas las estaciones' }}.</p><p>Promedio por intervalo de {{ chartSeries.daySpan > 2 ? 'una hora' : '10 minutos' }}. El resumen considera todos los puntos, incluidas las estaciones ocultas.</p></div>
         <span class="graph-count"><strong>{{ readings.length.toLocaleString('es-MX') }}</strong> lecturas</span>
       </div>
       <div class="graph-chart-wrap">
@@ -327,7 +291,7 @@ onUnmounted(() => {
         <div v-if="loading" class="graph-loading"><LoadingIndicator message="Cargando mediciones..." /></div>
       </div>
       <p v-if="!loading && errorMessage" class="graph-message error" role="alert">{{ errorMessage }}</p>
-      <p v-else-if="!loading && loaded && !metricValues.length" class="graph-message" aria-live="polite">No hay mediciones disponibles para este periodo y métrica.</p>
+      <p v-else-if="!loading && loaded && !chartSeries.points.length" class="graph-message" aria-live="polite">No hay mediciones disponibles para este periodo y métrica.</p>
       <p v-if="chartStationIds.length" class="station-colors-help">Selecciona el color para cambiarlo o el nombre para mostrar u ocultar la estación.</p>
       <div v-if="chartStationIds.length" class="station-colors" role="group" aria-label="Series de estaciones">
         <div v-for="id in chartStationIds" :key="id" class="station-color">
@@ -337,5 +301,5 @@ onUnmounted(() => {
       </div>
     </section>
   </main>
-  <footer class="site-footer"><span>Viento Norte / Gráficas</span></footer>
+  <footer class="site-footer"><span>Chetuweather / Gráficas</span></footer>
 </template>

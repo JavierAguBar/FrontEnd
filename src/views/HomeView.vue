@@ -134,7 +134,7 @@ onMounted(loadHomeSummary)
       <h1>El clima<br /><em>en Chetumal</em></h1>
       <p class="lead">Consulta el pulso de tus estaciones, compara lecturas y encuentra patrones en un solo lugar.</p>
       <div class="welcome-actions">
-        <RouterLink class="button button-primary" to="/estaciones">Ver estaciones <span>↗</span></RouterLink>
+        <RouterLink class="button button-primary" to="/mapa">Ver mapa <span>↗</span></RouterLink>
         <RouterLink class="text-link" to="/resultados">Explorar resultados <span>→</span></RouterLink>
       </div>
     </section>
@@ -158,5 +158,5 @@ onMounted(loadHomeSummary)
       <div class="coordinate-note">{{ summaryNote }}</div>
     </section>
   </main>
-  <footer class="site-footer"><span>Viento Norte</span><span>Lectura más reciente</span></footer>
+  <footer class="site-footer"><span>Chetuweather</span><span>Lectura más reciente</span></footer>
 </template>

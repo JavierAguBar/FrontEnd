@@ -90,10 +90,12 @@ h1 em { color:var(--rust); font-style:normal; }
 .map-heat-legend { margin-top:12px; }
 .map-heat-legend h3 { margin:0 0 6px; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
 .heat-gradient { height:10px; }
-.heat-gradient-temperature { background:linear-gradient(90deg,#29104a 0%,#1d3d8f 12.5%,#2868c4 25%,#42b7e8 37.5%,#83d5c2 50%,#7fc45a 62.5%,#e8e64a 75%,#f7a538 87.5%,#a31335 100%); }
 .heat-gradient-wind { background:linear-gradient(90deg,#75c9e8 0%,#57a773 33%,#f3c14e 66%,#d04a35 100%); }
 .heat-legend-labels { display:flex; justify-content:space-between; margin-top:5px; color:var(--muted); font:10px 'DM Mono',monospace; }
-.map-sidebar-note { margin:6px 0; color:var(--muted); font:10px/1.5 'DM Mono',monospace; }
+.map-sidebar-note { margin:6px 0; color:var(--ink); font:600 12px/1.5 'DM Mono',monospace; }
+.map-estimate-popup { color:#172729; font-weight:600; }
+.map-estimate-popup small { font-weight:600; }
+.map-sidebar-note.map-sidebar-error,.map-sidebar-note.map-reliability-warning,.map-reliability-warning { color:#a51d27; font-weight:700; }
 .map-data-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin:10px 0 0; }
 .map-data-summary div { min-width:0; padding:8px 6px; border:1px solid var(--line); border-radius:6px; background:#f7f5ee; }
 .map-data-summary dt { color:var(--muted); font:9px/1.35 'DM Mono',monospace; }
@@ -466,6 +468,8 @@ input::placeholder { color:var(--muted); opacity:1; }
 @media (max-width:760px) { .user-chip { display:none; } }
 
 .results-export { display:flex; align-items:center; gap:12px; margin-bottom:12px; }
+.results-main-content { min-width:0; }
+.results-page .table-wrap { overflow-x:auto; }
 
 @media (min-width:1440px) {
   .results-page,.graph-page { max-width:none; width:100%; padding-left:clamp(48px,4vw,112px); padding-right:clamp(48px,4vw,112px); }

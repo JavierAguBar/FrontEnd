@@ -1,5 +1,7 @@
 const MIN_VECTOR = 0.05
 const KNOTS_PER_METER_PER_SECOND = 1.943844492
+export const WIND_SYMBOL_COLOR = 'rgba(25, 38, 42, 0.9)'
+export const WIND_EXTRAPOLATED_COLOR = 'rgba(190, 25, 35, 1)'
 
 export function windBarbParts(speed) {
   const knots = Math.round(speed * KNOTS_PER_METER_PER_SECOND / 5) * 5
@@ -14,7 +16,7 @@ export function windDirection(wind) {
   return magnitude < MIN_VECTOR ? null : { x: wind.east / magnitude, y: -wind.north / magnitude }
 }
 
-function drawArrow(context, x, y, direction, length, scale) {
+function drawArrow(context, x, y, direction, length, scale, color) {
   const angle = Math.atan2(direction.y, direction.x)
   context.save()
   context.translate(x, y)
@@ -25,11 +27,11 @@ function drawArrow(context, x, y, direction, length, scale) {
   context.moveTo(length / 2 - length * 0.23, -length * 0.17)
   context.lineTo(length / 2, 0)
   context.lineTo(length / 2 - length * 0.23, length * 0.17)
-  strokeDirection(context, scale)
+  strokeDirection(context, scale, color)
   context.restore()
 }
 
-function drawBarb(context, x, y, direction, speed, scale) {
+function drawBarb(context, x, y, direction, speed, scale, color) {
   const { flags, full, half } = windBarbParts(speed)
   const length = Math.max(22, 8 + flags * 6 + full * 4 + half * 4) * scale
   const step = 4 * scale
@@ -40,7 +42,7 @@ function drawBarb(context, x, y, direction, speed, scale) {
   context.beginPath()
   context.moveTo(0, 0)
   context.lineTo(length, 0)
-  strokeDirection(context, scale)
+  strokeDirection(context, scale, color)
   let position = length
   for (let index = 0; index < flags; index += 1) {
     context.beginPath()
@@ -48,7 +50,7 @@ function drawBarb(context, x, y, direction, speed, scale) {
     context.lineTo(position - step, -8 * scale)
     context.lineTo(position - step, 0)
     context.closePath()
-    strokeDirection(context, scale)
+    strokeDirection(context, scale, color)
     context.fill()
     position -= step * 1.4
   }
@@ -57,22 +59,22 @@ function drawBarb(context, x, y, direction, speed, scale) {
     context.beginPath()
     context.moveTo(position, 0)
     context.lineTo(position - step, -height * scale)
-    strokeDirection(context, scale)
+    strokeDirection(context, scale, color)
     position -= step
   }
   context.restore()
 }
 
-function strokeDirection(context, scale) {
+function strokeDirection(context, scale, color) {
   context.strokeStyle = 'rgba(255, 255, 255, 0.85)'
   context.lineWidth = 3.2 * scale
   context.stroke()
-  context.strokeStyle = 'rgba(25, 38, 42, 0.9)'
+  context.strokeStyle = color
   context.lineWidth = 1.3 * scale
   context.stroke()
 }
 
-function drawFlowLine(context, x, y, sampleAt, scale, width, height) {
+function drawFlowLine(context, x, y, sampleAt, scale, width, height, color) {
   context.beginPath()
   context.moveTo(x, y)
   let direction = null
@@ -93,13 +95,13 @@ function drawFlowLine(context, x, y, sampleAt, scale, width, height) {
     if (x < 0 || x > width || y < 0 || y > height) break
   }
   if (steps) {
-    strokeDirection(context, scale)
+    strokeDirection(context, scale, color)
     const angle = Math.atan2(direction.y, direction.x)
     context.beginPath()
     context.moveTo(x - Math.cos(angle - 0.55) * 7 * scale, y - Math.sin(angle - 0.55) * 7 * scale)
     context.lineTo(x, y)
     context.lineTo(x - Math.cos(angle + 0.55) * 7 * scale, y - Math.sin(angle + 0.55) * 7 * scale)
-    strokeDirection(context, scale)
+    strokeDirection(context, scale, color)
   }
 }
 
@@ -116,10 +118,9 @@ export function windSymbolSeeds(mode, width, height, scale = 1) {
   return seeds
 }
 
-export function drawWindSymbols(context, mode, width, height, scale, sampleAt, seeds = windSymbolSeeds(mode, width, height, scale)) {
+export function drawWindSymbols(context, mode, width, height, scale, sampleAt, seeds = windSymbolSeeds(mode, width, height, scale), color = WIND_SYMBOL_COLOR) {
   if (mode === 'none' || mode === 'particles') return
-  context.strokeStyle = 'rgba(25, 38, 42, 0.8)'
-  context.fillStyle = 'rgba(25, 38, 42, 0.8)'
+  context.fillStyle = color
   context.lineWidth = Math.max(0.5, 1.1 * scale)
   context.lineCap = 'round'
   context.lineJoin = 'round'
@@ -128,10 +129,10 @@ export function drawWindSymbols(context, mode, width, height, scale, sampleAt, s
     const direction = windDirection(wind)
     if (!direction) continue
     if (mode === 'arrows') {
-      drawArrow(context, x, y, direction, 16 * scale, scale)
+      drawArrow(context, x, y, direction, 16 * scale, scale, color)
     }
-    else if (mode === 'barbs') drawBarb(context, x, y, direction, wind.speed, scale)
-    else if (mode === 'lines') drawFlowLine(context, x, y, sampleAt, scale, width, height)
+    else if (mode === 'barbs') drawBarb(context, x, y, direction, wind.speed, scale, color)
+    else if (mode === 'lines') drawFlowLine(context, x, y, sampleAt, scale, width, height, color)
   }
 }
 

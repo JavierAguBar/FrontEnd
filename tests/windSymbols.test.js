@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { advanceWindParticle, drawWindSymbols, windBarbParts, windDirection, windSymbolSeeds } from '../src/services/windSymbols.js'
+import { advanceWindParticle, drawWindSymbols, WIND_EXTRAPOLATED_COLOR, WIND_SYMBOL_COLOR, windBarbParts, windDirection, windSymbolSeeds } from '../src/services/windSymbols.js'
 
 test('descompone barbas en banderines y plumas según nudos redondeados', () => {
   const ms = knots => knots / 1.943844492
@@ -93,4 +93,23 @@ test('las posiciones animadas mueven las barbas a favor del viento y conservan s
   assert.ok(calls.find(call => call[0] === 'translate')[1] > start)
   assert.equal(Math.abs(calls.find(call => call[0] === 'rotate')[1]), Math.PI)
   assert.ok(calls.filter(call => call[0] === 'stroke').length >= 2)
+})
+
+test('los símbolos admiten rojo para extrapolaciones y conservan el color normal', () => {
+  for (const mode of ['arrows', 'barbs', 'lines']) {
+    for (const color of [WIND_SYMBOL_COLOR, WIND_EXTRAPOLATED_COLOR]) {
+      const strokes = []
+      const fills = []
+      const context = {
+        stroke() { strokes.push(this.strokeStyle) },
+        fill() { fills.push(this.fillStyle) },
+      }
+      for (const name of ['save', 'restore', 'translate', 'rotate', 'beginPath', 'moveTo', 'lineTo', 'closePath']) {
+        context[name] = () => {}
+      }
+      drawWindSymbols(context, mode, 100, 100, 1, () => ({ speed: 30, east: 1, north: 0 }), [{ x: 30, y: 30 }], color)
+      assert.ok(strokes.includes(color), `${mode}: color de trazo`)
+      if (mode === 'barbs') assert.ok(fills.includes(color), 'color del banderín')
+    }
+  }
 })
